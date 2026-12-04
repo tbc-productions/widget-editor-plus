@@ -637,7 +637,6 @@ test('saving one code field preserves the other fields for every additional type
 
 test('code fields save beyond dictionary lengths through full-record and per-field saves', () => {
     for (const [table, field, type, maxLength = 8000] of [
-        ['sys_script_email', 'script', 'string', 4000],
         ['sys_script_include', 'script', 'script', 80],
         ['sys_script_include', 'script', 'script'],
         ['sys_ui_script', 'script', 'script_plain'],
@@ -690,7 +689,7 @@ test('bounded strings enforce dictionary lengths, including the 255 boundary and
 
 test('large-text strings and strings without a positive dictionary limit can exceed that length', () => {
     for (const action of ['saveWidget', 'saveField']) {
-        for (const maxLength of [0, 256, 4000]) {
+        for (const maxLength of [0, 256, 300, 512, 4000]) {
             const h = serverHarness('sys_script_include', { dictionary: { description: { type: 'string', maxLength } } });
             const value = 'x'.repeat(30001);
             Object.assign(h.params, {

@@ -21,6 +21,7 @@ test('record picker adds several records from one table and toggles selected rec
         rowKey: row => row.table + ':' + row.sys_id,
         rebuildRows() {},
         discoverGraphLinks() {},
+        rememberRecentRecord() {},
         $timeout() {},
     };
     vm.createContext(context);
@@ -56,6 +57,7 @@ test('initial primary record keeps the picker open for more records, and can be 
         ctrl,
         rebuildRows() {},
         discoverGraphLinks() {},
+        rememberRecentRecord() {},
         updatePrimaryUrl() {},
         clearPrimaryUrl() {},
         loadPrimaryContext: () => primaryLoaded,

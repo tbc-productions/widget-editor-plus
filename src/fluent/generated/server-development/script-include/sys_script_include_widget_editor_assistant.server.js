@@ -1615,7 +1615,14 @@ WidgetEditorAssistantAjax.prototype = Object.extendsObject(AbstractAjaxProcessor
         return this._answer({ success: true, favourites: favourites });
     },
 
-    // Read the editor's history without changing its preferences or ordering.
+    ASSISTANT_RECENT_KEY: 'assistantRecent',
+    ASSISTANT_RECENT_LIMIT: 25,
+    EDITOR_RECENT_LIMIT: 10,
+
+    /**
+     * Lists the Assistant's own picks, then the editor's history.
+     * @returns {{success: boolean, records: Array.<Object>}} Return value.
+     */
     getRecentRecords: function () {
         var pref = new GlideRecordSecure('sys_user_preference');
         pref.addQuery('user', gs.getUserID());
@@ -1629,20 +1636,94 @@ WidgetEditorAssistantAjax.prototype = Object.extendsObject(AbstractAjaxProcessor
         } catch (e) {
             return this._answer({ success: false, records: [] });
         }
-        var entries = Array.isArray(prefs.recentRecords) ? prefs.recentRecords.slice(0, 10) : [];
+        var editorEntries = Array.isArray(prefs.recentRecords)
+            ? prefs.recentRecords.slice(0, this.EDITOR_RECENT_LIMIT)
+            : [];
         if (Array.isArray(prefs.recentWidgets)) {
-            prefs.recentWidgets.slice(0, 10).forEach(function (id) {
+            prefs.recentWidgets.slice(0, this.EDITOR_RECENT_LIMIT).forEach(function (id) {
                 if (
-                    !entries.some(function (entry) {
+                    !editorEntries.some(function (entry) {
                         return entry && entry.table === 'sp_widget' && entry.sys_id === id;
                     })
                 )
-                    entries.push({ table: 'sp_widget', sys_id: id });
+                    editorEntries.push({ table: 'sp_widget', sys_id: id });
             });
         }
+        var markSource = function (source) {
+            return function (entry) {
+                entry.source = source;
+                return entry;
+            };
+        };
+        var entries = this._validRecentEntries(prefs[this.ASSISTANT_RECENT_KEY])
+            .map(markSource('assistant'))
+            .concat(
+                this._validRecentEntries(editorEntries).slice(0, this.EDITOR_RECENT_LIMIT).map(markSource('editor'))
+            );
         var records = [];
         var seen = {};
-        entries.slice(0, 10).forEach(function (entry) {
+        entries.forEach(function (entry) {
+            var key = entry.table + ':' + entry.sys_id;
+            if (seen[key] || this._isTableExportBlocked(entry.table)) return;
+            seen[key] = true;
+            var gr = new GlideRecordSecure(entry.table);
+            if (!gr.isValid() || !gr.get(entry.sys_id) || !gr.canRead()) return;
+            records.push({
+                label: gr.getDisplayValue() || entry.sys_id,
+                source: entry.source,
+                sys_id: entry.sys_id,
+                table: entry.table,
+                tableLabel: this._getTableLabel(entry.table),
+                updatedOn: gr.getDisplayValue('sys_updated_on'),
+            });
+        }, this);
+        return this._answer({ success: true, records: records });
+    },
+
+    /**
+     * Moves a record picked in the Assistant to the front of its recent history.
+     * Accepts `table` and `sys_id`.
+     * @returns {{success: boolean}} Return value.
+     */
+    saveRecentRecord: function () {
+        var entry = this._recentEntryParameter();
+        if (!entry) return this._answer({ success: false });
+        var list = this._readAssistantRecent().filter(function (item) {
+            return item.table !== entry.table || item.sys_id !== entry.sys_id;
+        });
+        list.unshift(entry);
+        new WidgetEditorAjax().saveMergedUserPref(
+            this.USER_PREF_NAME,
+            this.ASSISTANT_RECENT_KEY,
+            list.slice(0, this.ASSISTANT_RECENT_LIMIT)
+        );
+        return this._answer({ success: true });
+    },
+
+    /**
+     * Clears the Assistant's own picks; the editor's history is left as it is.
+     * @returns {{success: boolean}} Return value.
+     */
+    clearRecentRecords: function () {
+        new WidgetEditorAjax().saveMergedUserPref(this.USER_PREF_NAME, this.ASSISTANT_RECENT_KEY, []);
+        return this._answer({ success: true });
+    },
+
+    // Validated table/sys_id parameters for a readable, exportable record.
+    _recentEntryParameter: function () {
+        var table = String(this.getParameter('table') || '');
+        var sysId = String(this.getParameter('sys_id') || '');
+        var entry = this._validRecentEntries([{ sys_id: sysId, table: table }])[0];
+        if (!entry || this._isTableExportBlocked(table)) return null;
+        var gr = new GlideRecordSecure(table);
+        if (!gr.isValid() || !gr.get(sysId) || !gr.canRead()) return null;
+        return entry;
+    },
+
+    _validRecentEntries: function (entries) {
+        var valid = [];
+        var seen = {};
+        (Array.isArray(entries) ? entries : []).forEach(function (entry) {
             if (
                 !entry ||
                 typeof entry.table !== 'string' ||
@@ -1652,19 +1733,16 @@ WidgetEditorAssistantAjax.prototype = Object.extendsObject(AbstractAjaxProcessor
             )
                 return;
             var key = entry.table + ':' + entry.sys_id;
-            if (seen[key] || this._isTableExportBlocked(entry.table)) return;
+            if (seen[key]) return;
             seen[key] = true;
-            var gr = new GlideRecordSecure(entry.table);
-            if (!gr.isValid() || !gr.get(entry.sys_id) || !gr.canRead()) return;
-            records.push({
-                table: entry.table,
-                sys_id: entry.sys_id,
-                label: gr.getDisplayValue() || entry.sys_id,
-                tableLabel: this._getTableLabel(entry.table),
-                updatedOn: gr.getDisplayValue('sys_updated_on'),
-            });
-        }, this);
-        return this._answer({ success: true, records: records });
+            valid.push({ sys_id: entry.sys_id, table: entry.table });
+        });
+        return valid;
+    },
+
+    _readAssistantRecent: function () {
+        var stored = new WidgetEditorAjax().getMergedUserPref(this.USER_PREF_NAME, this.ASSISTANT_RECENT_KEY, []);
+        return this._validRecentEntries(stored);
     },
 
     /**
