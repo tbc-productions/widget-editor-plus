@@ -139,7 +139,7 @@ npm run deploy
 ```
 This runs `now-sdk install` against the configured instance.
 
-Alternatively, deploy the retrieved update set XML artifact located in the latest [GitHub Release](https://github.com/tbc-productions/widget-editor-plus/releases) via **System Update Sets → Retrieved Update Sets**.
+Alternatively, deploy the retrieved update set XML artifact located in the latest [GitHub Release](https://github.com/tbc-productions/widget-editor-plus/releases) via **System Update Sets → Retrieved Update Sets**. Each release includes `SHA256SUMS`; check downloads with `shasum -a 256 -c SHA256SUMS --ignore-missing` before installing.
 
 ---
 
