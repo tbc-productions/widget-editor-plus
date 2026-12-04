@@ -129,6 +129,21 @@ test('Compare rejects access violations, protected records, invalid fields and c
     assert.equal(server({ update: false }).api.saveMergedFields().success, false);
 });
 
+test('Compare only enforces dictionary lengths on bounded strings, so long scripts save', () => {
+    const value = 'x'.repeat(30001);
+    const params = { fields: JSON.stringify({ script: value }), original: JSON.stringify({ script: 'current script' }) };
+    for (const [type, maxLength] of [['script', 8000], ['script_server', 4000], ['css', 80], ['html', 255], ['string', 4000], ['string', 512], ['string', 300], ['string', 256]]) {
+        const h = server({ maxLength, params, types: { script: type } });
+        assert.equal(h.api.saveMergedFields().success, true, `${type} ${maxLength}`);
+        assert.equal(h.values.script, value);
+    }
+    for (const type of ['string', 'string_full_utf8', 'translated_field']) {
+        const h = server({ maxLength: 255, params: { fields: JSON.stringify({ script: 'x'.repeat(256) }), original: params.original }, types: { script: type } });
+        assert.equal(h.api.saveMergedFields().error, 'script exceeds its maximum length.', type);
+        assert.deepEqual(h.writes, []);
+    }
+});
+
 function controller() {
     const requests = [], editors = [], listeners = {}, timers = [];
     const ctrl = { merge: null, mergeMode: true, mergeSaving: false, mergeMessage: '', canWrite: true, recordSysPolicy: '', expandedIndex: 0, expandedExtraIndex: null, expandedString: null,

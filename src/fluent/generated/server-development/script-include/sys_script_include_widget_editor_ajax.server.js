@@ -1782,7 +1782,14 @@ WidgetEditorAjax.prototype = Object.extendsObject(AbstractAjaxProcessor, {
                     );
                 if (element.isMandatory() && !fields[name].trim()) throw new Error(name + ' is required.');
                 var maxLength = Number(descriptor.getLength());
-                if (maxLength > 0 && fields[name].length > maxLength)
+                // Script and large-text dictionary lengths are not storage limits.
+                if (
+                    ['string', 'string_full_utf8', 'translated_field'].indexOf(String(descriptor.getInternalType())) !==
+                        -1 &&
+                    maxLength > 0 &&
+                    maxLength <= 255 &&
+                    fields[name].length > maxLength
+                )
                     throw new Error(name + ' exceeds its maximum length.');
             });
             names.forEach(function (name) {
