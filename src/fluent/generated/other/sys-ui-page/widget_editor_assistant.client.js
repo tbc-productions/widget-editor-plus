@@ -2279,7 +2279,7 @@
                     loadingMore: false,
                     recordActiveSearch: '',
                     selectingPrimary: false,
-                    showRecent: true,
+                    showRecent: false,
                     recentManuallyHidden: false,
                     recentRecords: [],
                     recentLoading: false,
@@ -4176,16 +4176,33 @@
                 ctrl.toggleRecentHistory = function () {
                     ctrl.lookup.showRecent = !ctrl.lookup.showRecent;
                     ctrl.lookup.recentManuallyHidden = !ctrl.lookup.showRecent;
+                    recentToggledDuringLoad = true;
                 };
+
+                var recentToggledDuringLoad = false;
+
+                function hasRecentForTable(table) {
+                    return (ctrl.lookup.recentRecords || []).some(function (record) {
+                        return record.table === table;
+                    });
+                }
+
+                // History opens by default only when it has entries for the current step.
+                function defaultShowRecent() {
+                    if (ctrl.lookup.recentManuallyHidden) return false;
+                    if (ctrl.lookup.step === 'record') return hasRecentForTable(ctrl.lookup.chosenTable);
+                    return !!(ctrl.lookup.recentRecords || []).length;
+                }
 
                 ctrl.backToTables = function () {
                     ctrl.lookup.step = 'table';
-                    ctrl.lookup.showRecent = !ctrl.lookup.recentManuallyHidden;
+                    ctrl.lookup.showRecent = defaultShowRecent();
                 };
 
                 var _recentRequestId = 0;
                 ctrl.loadRecentRecords = function () {
                     var requestId = ++_recentRequestId;
+                    recentToggledDuringLoad = false;
                     ctrl.lookup.recentRecords = [];
                     ctrl.lookup.recentLoading = true;
                     ctrl.lookup.recentError = '';
@@ -4194,6 +4211,8 @@
                             if (requestId !== _recentRequestId) return;
                             if (!res.success) throw new Error('Recent records unavailable');
                             ctrl.lookup.recentRecords = filterOutSelectedRecords(res.records || []);
+                            if (!recentToggledDuringLoad && ctrl.lookup.step === 'table')
+                                ctrl.lookup.showRecent = defaultShowRecent();
                         })
                         .catch(function () {
                             if (requestId === _recentRequestId)
@@ -4202,6 +4221,31 @@
                         .finally(function () {
                             if (requestId === _recentRequestId) ctrl.lookup.recentLoading = false;
                         });
+                };
+
+                // Record step shows only the chosen table's history.
+                ctrl.recentMatches = function (record) {
+                    return ctrl.lookup.step !== 'record' || record.table === ctrl.lookup.chosenTable;
+                };
+
+                function rememberRecentRecord(table, sysId) {
+                    if (!table || !sysId) return;
+                    ajax('saveRecentRecord', { sys_id: sysId, table: table }).then(angular.noop, angular.noop);
+                }
+
+                ctrl.hasAssistantRecent = function () {
+                    return ctrl.lookup.recentRecords.some(function (record) {
+                        return record.source === 'assistant';
+                    });
+                };
+
+                // Editor history stays listed; the pane hides once nothing is left.
+                ctrl.clearRecentHistory = function () {
+                    ctrl.lookup.recentRecords = ctrl.lookup.recentRecords.filter(function (record) {
+                        return record.source !== 'assistant';
+                    });
+                    if (ctrl.lookup.showRecent) ctrl.lookup.showRecent = defaultShowRecent();
+                    return ajax('clearRecentRecords', {}).then(angular.noop, angular.noop);
                 };
 
                 function resetLookupResults() {
@@ -4240,7 +4284,7 @@
                     ctrl.lookup.chosenTable = row.table;
                     ctrl.lookup.tableLabel = row.tableLabel || tableLabel(row.table);
                     ctrl.lookup.step = step;
-                    ctrl.lookup.showRecent = step === 'table' && !ctrl.lookup.recentManuallyHidden;
+                    ctrl.lookup.showRecent = step === 'table' && defaultShowRecent();
                     ctrl.lookup.selectingPrimary = false;
                     resetLookupResults();
                     ctrl.loadRecentRecords();
@@ -4519,7 +4563,7 @@
                     ctrl.lookup.chosenTable = t.name;
                     ctrl.lookup.tableLabel = t.label;
                     ctrl.lookup.step = 'record';
-                    ctrl.lookup.showRecent = false;
+                    ctrl.lookup.showRecent = defaultShowRecent();
                     ctrl.lookup.recordQuery = '';
                     loadRecords('', false);
                 };
@@ -4550,6 +4594,7 @@
                             updatedOn: r.updatedOn,
                         };
                         updatePrimaryUrl(ctrl.primary.table, ctrl.primary.sysId);
+                        rememberRecentRecord(table, r.sys_id);
                         if (replacingPrimary) {
                             ctrl.closeLookup();
                             loadPrimaryContext();
@@ -4576,6 +4621,7 @@
                         ctrl.lookup.targetRow.updatedOn = r.updatedOn;
                         ctrl.lookup.targetRow.choiceTable = r.choiceTable;
                         ctrl.lookup.targetRow.choiceField = r.choiceField;
+                        rememberRecentRecord(table, r.sys_id);
                         ctrl.saveSelections();
                         ctrl.closeLookup();
                         rebuildRows();
@@ -4595,6 +4641,7 @@
                                 updatedOn: r.updatedOn,
                             });
                             sortGroupRecords(ctrl.manageGroup.records);
+                            rememberRecentRecord(table, r.sys_id);
                         }
                         ctrl.closeLookup();
                         return;
@@ -4626,6 +4673,7 @@
                         checked: true,
                     };
                     ctrl.related.push(newRecord);
+                    rememberRecentRecord(table, r.sys_id);
                     ctrl.saveSelections();
                     rebuildRows();
                     discoverGraphLinks([newRecord]);

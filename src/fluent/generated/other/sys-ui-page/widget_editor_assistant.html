@@ -1319,6 +1319,18 @@
         }
 
         /* Column subheaders */
+        .we-picker-clear-link {
+            font-size: 0.75rem;
+            font-weight: 500;
+            color: rgba(var(--now-color_text--primary, 29 29 29), 0.55);
+            cursor: pointer;
+            transition: color 0.12s ease;
+            text-decoration: none;
+        }
+        .we-picker-clear-link:hover {
+            color: rgb(var(--now-color--negative, 217 49 49));
+            text-decoration: underline;
+        }
         .we-picker-section-header {
             display: flex;
             align-items: center;
@@ -2167,7 +2179,8 @@
                     </div>
                     <div id="we-assistant-recent-records" class="we-picker-col-recent" ng-if="ctrl.lookup.showRecent" role="region" aria-label="Recent records">
                         <div class="we-picker-section-header">
-                            <span class="we-picker-section-title">Recent <span class="we-picker-count-badge" ng-if="ctrl.lookup.recentRecords.length" ng-bind="ctrl.lookup.recentRecords.length"></span><we-header-loader ng-if="ctrl.lookup.recentLoading"></we-header-loader></span>
+                            <span class="we-picker-section-title">Recent <span class="we-picker-count-badge" ng-if="recentShown.length" ng-bind="recentShown.length"></span><we-header-loader ng-if="ctrl.lookup.recentLoading"></we-header-loader></span>
+                            <a class="we-picker-clear-link" ng-if="ctrl.hasAssistantRecent()" ng-click="ctrl.clearRecentHistory()" ng-keydown="($event.key === 'Enter' || $event.key === ' ') &amp;&amp; ($event.preventDefault() || ctrl.clearRecentHistory())" role="button" tabindex="0" title="Clear records picked in the AI Assistant">Clear history</a>
                         </div>
                         <div class="we-picker-empty" ng-if="ctrl.lookup.recentLoading">Loading recent records…</div>
                         <div class="we-picker-empty" ng-if="ctrl.lookup.recentError" role="alert">
@@ -2175,8 +2188,9 @@
                             <button type="button" class="btn btn-default" ng-click="ctrl.loadRecentRecords()">Retry</button>
                         </div>
                         <div class="we-picker-empty" ng-if="!ctrl.lookup.recentLoading &amp;&amp; !ctrl.lookup.recentError &amp;&amp; !ctrl.lookup.recentRecords.length">No recent records available</div>
+                        <div class="we-picker-empty" ng-if="ctrl.lookup.recentRecords.length &amp;&amp; !recentShown.length">No recent {{ctrl.lookup.tableLabel}} records</div>
                         <div class="we-picker-list">
-                            <div class="we-picker-item" ng-repeat="r in ctrl.lookup.recentRecords track by r.table + ':' + r.sys_id" ng-class="{'we-picker-item--selected': ctrl.lookup.mode === 'add' &amp;&amp; ctrl.isRecordSelected(r)}" ng-click="ctrl.chooseRecord(r)" ng-keydown="ctrl.onRecordItemKeydown($event, r)" tabindex="0" role="button" aria-pressed="{{ctrl.lookup.mode === 'add' &amp;&amp; ctrl.isRecordSelected(r)}}" aria-disabled="{{ctrl.lookup.selectingPrimary}}">
+                            <div class="we-picker-item" ng-repeat="r in ctrl.lookup.recentRecords | filter:ctrl.recentMatches as recentShown track by r.table + ':' + r.sys_id" ng-class="{'we-picker-item--selected': ctrl.lookup.mode === 'add' &amp;&amp; ctrl.isRecordSelected(r)}" ng-click="ctrl.chooseRecord(r)" ng-keydown="ctrl.onRecordItemKeydown($event, r)" tabindex="0" role="button" aria-pressed="{{ctrl.lookup.mode === 'add' &amp;&amp; ctrl.isRecordSelected(r)}}" aria-disabled="{{ctrl.lookup.selectingPrimary}}">
                                 <span class="we-picker-item-icon" aria-hidden="true"><i ng-class="ctrl.tableIconClass(r.table)" aria-hidden="true"></i></span>
                                 <div class="we-picker-item-content">
                                     <span class="we-picker-item-name" ng-bind="r.label"></span>

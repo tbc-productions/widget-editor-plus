@@ -11,8 +11,23 @@ const script = readFluentField(uiPath, 'clientScript');
 const id = number => number.toString(16).padStart(32, '0');
 
 function server(preferences) {
-    const queries = [], reads = [];
+    const queries = [], reads = [], writes = [];
+    const shared = () => preferences.find(pref => pref.user === 'current-user' && pref.name === 'monaco_plus.user_prefs');
+    const blob = () => { try { return JSON.parse(shared()?.value || '{}') || {}; } catch { return {}; } };
+    function WidgetEditorAjax() {}
+    WidgetEditorAjax.prototype = {
+        _readUserPrefsBlob: () => blob(),
+        _writeUserPrefsBlob: (_name, value) => {
+            const json = JSON.stringify(value);
+            writes.push(json);
+            if (shared()) shared().value = json;
+            else preferences.push(preference(value));
+        },
+        getMergedUserPref: (_name, key, fallback) => key in blob() ? blob()[key] : fallback,
+        saveMergedUserPref(name, key, value) { this._writeUserPrefsBlob(name, { ...blob(), [key]: value }); },
+    };
     const context = {
+        WidgetEditorAjax,
         Class: { create: () => function () {} }, AbstractAjaxProcessor: {},
         Object: { extendsObject: (_, methods) => methods },
         gs: { getUserID: () => 'current-user', getProperty: (_name, fallback) => fallback },
@@ -40,7 +55,11 @@ function server(preferences) {
     api._answer = value => JSON.parse(JSON.stringify(value));
     api._getTableLabel = table => table === 'sp_widget' ? 'Widget' : 'Script Include';
     api._isTableExportBlocked = table => table === 'blocked_table';
-    return { api, queries, reads };
+    const call = (method, params = {}) => {
+        api.getParameter = name => params[name];
+        return api[method]();
+    };
+    return { api, blob, call, queries, reads, writes };
 }
 
 function preference(value, name = 'monaco_plus.user_prefs', user = 'current-user') {
@@ -87,13 +106,82 @@ test('Recent supports legacy widget preferences, stays bounded and handles missi
     assert.deepEqual(server([preference('{broken')]).api.getRecentRecords(), { success: false, records: [] });
 });
 
+test('Assistant picks come first in recency order, followed by unique editor history', () => {
+    const { call } = server([preference({
+        assistantRecent: [
+            { table: 'sys_script', sys_id: id(1) },
+            { table: 'sys_db_object', sys_id: id(2), pinned: true },
+            { table: 'blocked_table', sys_id: id(3) },
+            { table: 'sp_widget', sys_id: id(4) },
+            { table: 'bad.table', sys_id: id(9) },
+        ],
+        recentRecords: [{ table: 'sp_widget', sys_id: id(4) }, { table: 'sys_script_include', sys_id: id(6) }],
+    })]);
+    const result = call('getRecentRecords');
+    assert.deepEqual(result.records.map(row => [row.table, row.sys_id, row.source]), [
+        ['sys_script', id(1), 'assistant'],
+        ['sys_db_object', id(2), 'assistant'],
+        ['sp_widget', id(4), 'assistant'],
+        ['sys_script_include', id(6), 'editor'],
+    ]);
+    assert.deepEqual(Object.keys(result.records[0]).sort(), ['label', 'source', 'sys_id', 'table', 'tableLabel', 'updatedOn']);
+});
+
+test('saving a pick moves it to the front, keeps other settings, and stays bounded', () => {
+    const existing = Array.from({ length: 25 }, (_, index) => ({ table: 'sys_script', sys_id: id(index + 100), ...(index === 3 ? { pinned: true } : {}) }));
+    const { blob, call, writes } = server([preference({ assistantRecent: existing, fontSize: 18, recentRecords: [{ table: 'sp_widget', sys_id: id(1) }] })]);
+    assert.deepEqual(call('saveRecentRecord', { sys_id: id(50), table: 'sys_db_object' }), { success: true });
+    let stored = blob();
+    assert.equal(stored.fontSize, 18);
+    assert.deepEqual(stored.recentRecords, [{ table: 'sp_widget', sys_id: id(1) }]);
+    assert.equal(stored.assistantRecent.length, 25);
+    assert.deepEqual(stored.assistantRecent[0], { sys_id: id(50), table: 'sys_db_object' });
+    assert.ok(!stored.assistantRecent.some(entry => entry.sys_id === id(124)), 'the oldest record is dropped');
+    assert.ok(!stored.assistantRecent.some(entry => 'pinned' in entry), 'old pin flags are dropped');
+    call('saveRecentRecord', { sys_id: id(110), table: 'sys_script' });
+    stored = blob();
+    assert.deepEqual(stored.assistantRecent[0], { sys_id: id(110), table: 'sys_script' });
+    assert.equal(stored.assistantRecent.filter(entry => entry.sys_id === id(110)).length, 1);
+    const count = writes.length;
+    for (const params of [{ table: 'blocked_table', sys_id: id(60) }, { table: 'sp_widget', sys_id: id(5) }, { table: 'bad.table', sys_id: id(61) }, { table: 'sp_widget', sys_id: 'invalid' }, { table: 'denied_table', sys_id: id(62) }, {}])
+        assert.deepEqual(call('saveRecentRecord', params), { success: false });
+    assert.equal(writes.length, count, 'invalid, blocked, missing or unreadable records are not saved');
+});
+
+test('recent history saves in full alongside long shared settings', () => {
+    const theme = 'x'.repeat(5000);
+    const existing = Array.from({ length: 20 }, (_, index) => ({ table: 'sys_script', sys_id: id(index + 100) }));
+    const { blob, call, writes } = server([preference({ assistantRecent: existing, theme })]);
+    assert.ok(JSON.stringify(blob()).length > 4000);
+    assert.deepEqual(call('saveRecentRecord', { sys_id: id(50), table: 'sys_db_object' }), { success: true });
+    assert.equal(writes.length, 1);
+    const stored = blob();
+    assert.equal(stored.theme, theme, 'other settings are kept');
+    assert.equal(stored.assistantRecent.length, 21, 'history is not trimmed below the entry cap');
+    assert.deepEqual(stored.assistantRecent[0], { sys_id: id(50), table: 'sys_db_object' });
+});
+
+test('clearing history empties only the Assistant picks and keeps the editor history and other settings', () => {
+    const { blob, call, writes } = server([preference({
+        assistantRecent: [{ table: 'sys_script', sys_id: id(1) }],
+        fontSize: 18,
+        recentRecords: [{ table: 'sp_widget', sys_id: id(2) }],
+        recentWidgets: [id(2)],
+    })]);
+    assert.deepEqual(call('clearRecentRecords'), { success: true });
+    assert.equal(writes.length, 1);
+    assert.deepEqual(blob(), { assistantRecent: [], fontSize: 18, recentRecords: [{ table: 'sp_widget', sys_id: id(2) }], recentWidgets: [id(2)] });
+    assert.deepEqual(call('getRecentRecords').records.map(row => [row.sys_id, row.source]), [[id(2), 'editor']]);
+});
+
 const pickerHelpers = script.slice(script.indexOf('function filterOutSelectedRecords('), script.indexOf('function loadRecords('));
 const chooseRecord = script.slice(script.indexOf('ctrl.chooseRecord ='), script.indexOf('// Update Set Picker', script.indexOf('ctrl.chooseRecord =')));
 const loadRecent = script.slice(script.indexOf('var _recentRequestId ='), script.indexOf('function resetLookupResults('));
 const historyControls = script.slice(script.indexOf('ctrl.toggleRecentHistory ='), script.indexOf('var _recentRequestId ='));
+const chooseTable = script.slice(script.indexOf('ctrl.chooseTable ='), script.indexOf('ctrl.recordSecondaryText ='));
 
 test('returning to table selection restores history unless it was explicitly hidden, including new picker openings', () => {
-    const ctrl = { lookup: { showRecent: true, recentManuallyHidden: false }, loadRecentRecords() {} };
+    const ctrl = { lookup: { showRecent: true, recentManuallyHidden: false, recentRecords: [{ table: 'sp_widget', sys_id: id(1) }] }, loadRecentRecords() {} };
     const context = { ctrl, resetLookupResults() {}, loadRecords() {} };
     vm.createContext(context);
     vm.runInContext(historyControls + script.slice(script.indexOf('ctrl.openLookup ='), script.indexOf('ctrl.onModalBackdropClick =')), context);
@@ -116,6 +204,13 @@ test('returning to table selection restores history unless it was explicitly hid
     ctrl.toggleRecentHistory();
     ctrl.backToTables();
     assert.equal(ctrl.lookup.showRecent, true, 'explicitly reopening history restores the default');
+    ctrl.lookup.recentRecords = [];
+    ctrl.backToTables();
+    assert.equal(ctrl.lookup.showRecent, false, 'empty history is hidden by default');
+    ctrl.openLookup('add');
+    assert.equal(ctrl.lookup.showRecent, false);
+    ctrl.toggleRecentHistory();
+    assert.equal(ctrl.lookup.showRecent, true, 'empty history can still be opened');
 });
 
 test('Recent selections toggle across tables and retain the target when replacing a record', () => {
@@ -125,9 +220,11 @@ test('Recent selections toggle across tables and retain the target when replacin
         lookup: { mode: 'add', chosenTable: 'sys_ui_page', tableLabel: 'UI Page' }, primary: {}, related: [],
         saveSelections() {}, removeRow(row) { this.related = this.related.filter(item => item !== row); },
     };
-    const context = { ctrl, rowKey: row => row.table + ':' + row.sys_id, rebuildRows() {}, discoverGraphLinks() {} };
+    const remembered = [];
+    const ajax = (action, params) => { remembered.push([action, params.table, params.sys_id]); return Promise.resolve({ success: true }); };
+    const context = { ajax, angular: { noop() {} }, ctrl, rowKey: row => row.table + ':' + row.sys_id, rebuildRows() {}, discoverGraphLinks() {} };
     vm.createContext(context);
-    vm.runInContext(pickerHelpers + chooseRecord, context);
+    vm.runInContext(pickerHelpers + loadRecent + chooseRecord, context);
     ctrl.chooseRecord(widget);
     ctrl.chooseRecord(include);
     assert.equal(ctrl.related.length, 2);
@@ -138,6 +235,7 @@ test('Recent selections toggle across tables and retain the target when replacin
     assert.equal(ctrl.isRecordSelected(widget), false);
     assert.equal(ctrl.isRecordSelected(include), true);
     assert.equal(ctrl.related[0].tableLabel, 'Script Include');
+    assert.deepEqual(remembered, [['saveRecentRecord', 'sp_widget', id(1)], ['saveRecentRecord', 'sys_script_include', id(1)]], 'removing a record is not remembered');
     ctrl.lookup.mode = 'edit';
     assert.deepEqual(context.filterOutSelectedRecords([widget, include]), [widget]);
     ctrl.lookup.targetRow = include;
@@ -173,7 +271,6 @@ test('Recent pane toggles, scrolls independently and supports keyboard selection
     const modal = html.slice(html.indexOf('<!-- Table and Record Lookup Modal'), html.indexOf('<!-- Update Set Lookup Modal'));
     const angularSource = fs.readFileSync(require.resolve('angular/angular.min.js'), 'utf8');
     const keyboard = script.slice(script.indexOf('function focusFirstItem('), script.indexOf('ctrl.chooseTable ='));
-    const chooseTable = script.slice(script.indexOf('ctrl.chooseTable ='), script.indexOf('ctrl.recordSecondaryText ='));
     const browser = await chromium.launch({ headless: true });
     try {
         for (const width of [390, 1280]) {
@@ -182,23 +279,24 @@ test('Recent pane toggles, scrolls independently and supports keyboard selection
             page.on('pageerror', error => errors.push(error.message));
             await page.setContent(`<style>${css}*{box-sizing:border-box}body{margin:0;font:16px Arial}.btn{padding:6px 12px}.we-table-chips .btn{font:inherit}</style><div id="fixture" ng-controller="Picker as ctrl">${modal}</div>`);
             await page.addScriptTag({ content: angularSource });
-            await page.evaluate(({ keyboard, chooseRecord, pickerHelpers, chooseTable, historyControls }) => {
+            await page.evaluate(({ keyboard, chooseRecord, pickerHelpers, chooseTable, historyControls, loadRecent }) => {
                 angular.module('fixture', []).controller('Picker', function () {
                     const ctrl = this;
                     const rowKey = row => row.table + ':' + row.sys_id;
                     const rebuildRows = () => {}, discoverGraphLinks = () => {};
                     const loadRecords = () => { ctrl.lookup.recordResults = []; };
-                    ctrl.lookup = { open: true, showRecent: true, step: 'table', mode: 'add', tableQuery: '', commonTables: Array.from({ length: 20 }, (_, i) => ({ name: 'table_' + i, label: 'Popular table ' + i })), recentRecords: Array.from({ length: 10 }, (_, i) => ({ table: i % 2 ? 'sys_script_include' : 'sp_widget', sys_id: String(i), tableLabel: i % 2 ? 'Script Include' : 'Widget', label: i ? 'Long recent record name '.repeat(6) : 'Announcements' })) };
+                    ctrl.lookup = { open: true, showRecent: true, step: 'table', mode: 'add', tableQuery: '', commonTables: Array.from({ length: 20 }, (_, i) => ({ name: 'table_' + i, label: 'Popular table ' + i })), recentRecords: Array.from({ length: 10 }, (_, i) => ({ source: i < 6 ? 'assistant' : 'editor', table: i % 2 ? 'sys_script_include' : 'sp_widget', sys_id: String(i), tableLabel: i % 2 ? 'Script Include' : 'Widget', label: i ? 'Long recent record name '.repeat(6) : 'Announcements' })) };
                     ctrl.primary = {}; ctrl.related = []; ctrl.favouriteTables = [{ name: 'sp_widget', label: 'Widget' }];
                     ctrl.tableIconClass = () => ''; ctrl.saveSelections = () => {};
                     ctrl.removeRow = row => { ctrl.related = ctrl.related.filter(item => item !== row); };
                     ctrl.closeLookup = () => { ctrl.lookup.open = false; };
                     ctrl.onTableQueryChange = () => {};
-                    eval(pickerHelpers + chooseRecord + keyboard + chooseTable + historyControls);
+                    const ajax = () => Promise.resolve({ success: true });
+                    eval(pickerHelpers + loadRecent + chooseRecord + keyboard + chooseTable + historyControls);
                     window.picker = ctrl;
                 });
                 angular.bootstrap(document.getElementById('fixture'), ['fixture']);
-            }, { keyboard, chooseRecord, pickerHelpers, chooseTable, historyControls });
+            }, { keyboard, chooseRecord, pickerHelpers, chooseTable, historyControls, loadRecent });
             const pane = page.getByRole('region', { name: 'Recent records' });
             const recent = pane.locator('.we-picker-item');
             const history = page.getByRole('button', { name: 'History', exact: true });
@@ -247,9 +345,21 @@ test('Recent pane toggles, scrolls independently and supports keyboard selection
             assert.equal(await pane.count(), 0, 'explicitly hidden history stays closed on return');
             await page.getByRole('button', { name: 'Widget', exact: true }).click();
             await history.click();
+            assert.equal(await recent.count(), 5, 'the record step lists only the chosen table');
             await recent.first().click();
             assert.equal(await page.evaluate(() => window.picker.lookup.chosenTable), 'sp_widget');
             assert.equal(await pane.count(), 1, 'history remains available during record search');
+            await page.getByRole('button', { name: 'Back to Tables', exact: true }).click();
+            await page.getByRole('button', { name: 'Widget', exact: true }).click();
+            assert.equal(await pane.count(), 1, 'a table with recent records opens history automatically');
+            await page.getByRole('button', { name: 'Back to Tables', exact: true }).click();
+            assert.equal(await page.locator('#we-assistant-recent-records input').count(), 0, 'history has no search box');
+            assert.equal(await recent.locator('button').count(), 0, 'recent records have no pin controls');
+            const clear = pane.getByRole('button', { name: 'Clear history', exact: true });
+            await clear.focus();
+            await page.keyboard.press('Enter');
+            assert.equal(await recent.count(), 4, 'editor history stays listed');
+            assert.equal(await clear.count(), 0, 'nothing left to clear');
             await page.evaluate(() => {
                 angular.element(document.getElementById('fixture')).scope().$apply(() => { window.picker.lookup.recentRecords = []; });
             });
@@ -258,4 +368,56 @@ test('Recent pane toggles, scrolls independently and supports keyboard selection
             await page.close();
         }
     } finally { await browser.close(); }
+});
+
+test('record step limits Recent to the chosen table, empty history stays hidden, and clearing empties it', async () => {
+    const records = [
+        { source: 'assistant', table: 'sp_widget', sys_id: id(1), label: 'Header', tableLabel: 'Widget' },
+        { source: 'assistant', table: 'sys_script', sys_id: id(2), label: 'Set defaults', tableLabel: 'Business Rule' },
+        { source: 'editor', table: 'sp_widget', sys_id: id(3), label: 'Footer', tableLabel: 'Widget' },
+    ];
+    let recentAnswer = { success: true, records: [] };
+    const calls = [];
+    const ctrl = { lookup: { recentManuallyHidden: false, recentRecords: [], showRecent: false, step: 'table' } };
+    const ajax = (action, params) => {
+        calls.push([action, params]);
+        return Promise.resolve(action === 'getRecentRecords' ? recentAnswer : { success: true });
+    };
+    const context = { ajax, angular: { noop() {} }, ctrl, filterOutSelectedRecords: rows => rows, loadRecords() {} };
+    vm.createContext(context);
+    vm.runInContext(historyControls + loadRecent + chooseTable, context);
+
+    await ctrl.loadRecentRecords();
+    assert.equal(ctrl.lookup.showRecent, false, 'empty history stays hidden');
+    recentAnswer = { success: true, records };
+    await ctrl.loadRecentRecords();
+    assert.equal(ctrl.lookup.showRecent, true, 'history opens once it has entries');
+    const pending = ctrl.loadRecentRecords();
+    ctrl.toggleRecentHistory();
+    await pending;
+    assert.equal(ctrl.lookup.showRecent, false, 'hiding history while it loads is respected');
+    ctrl.toggleRecentHistory();
+
+    const visible = () => ctrl.lookup.recentRecords.filter(ctrl.recentMatches).map(row => row.label);
+    assert.deepEqual(visible(), ['Header', 'Set defaults', 'Footer']);
+    ctrl.chooseTable({ name: 'sp_widget', label: 'Widget' });
+    assert.equal(ctrl.lookup.showRecent, true);
+    assert.deepEqual(visible(), ['Header', 'Footer']);
+    ctrl.chooseTable({ name: 'sys_ui_page', label: 'UI Page' });
+    assert.equal(ctrl.lookup.showRecent, false, 'tables without history keep the record list full width');
+    ctrl.lookup.recentManuallyHidden = true;
+    ctrl.chooseTable({ name: 'sp_widget', label: 'Widget' });
+    assert.equal(ctrl.lookup.showRecent, false, 'hidden history stays hidden');
+
+    ctrl.lookup.recentManuallyHidden = false;
+    ctrl.backToTables();
+    assert.equal(ctrl.hasAssistantRecent(), true);
+    await ctrl.clearRecentHistory();
+    assert.equal(calls.at(-1)[0], 'clearRecentRecords');
+    assert.deepEqual(ctrl.lookup.recentRecords.map(row => row.label), ['Footer'], 'editor history stays listed');
+    assert.equal(ctrl.hasAssistantRecent(), false);
+    assert.equal(ctrl.lookup.showRecent, true);
+    ctrl.lookup.recentRecords = [records[0]];
+    await ctrl.clearRecentHistory();
+    assert.equal(ctrl.lookup.showRecent, false, 'an emptied pane is hidden');
 });
