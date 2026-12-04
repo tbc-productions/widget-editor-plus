@@ -2621,6 +2621,39 @@
                     );
                 };
 
+                // Deleted update-set records can't be resolved again, so they stay out of groups.
+                ctrl.selectionGroupRecords = function () {
+                    return ctrl.visibleRows.filter(function (row) {
+                        return !row.placeholder && row.checked && row.updateSetAction !== 'DELETE';
+                    });
+                };
+
+                ctrl.saveSelectionAsGroup = function () {
+                    const records = ctrl.selectionGroupRecords().map(function (row) {
+                        return {
+                            label: row.label,
+                            sys_id: row.sys_id,
+                            table: row.table,
+                            tableLabel: row.tableLabel || tableLabel(row.table),
+                            updatedOn: row.updatedOn,
+                        };
+                    });
+                    if (!records.length) return;
+                    ctrl.manageGroup = {
+                        id: null,
+                        isNew: true,
+                        name: '',
+                        records: sortGroupRecords(records),
+                        refreshing: false,
+                        saving: false,
+                    };
+                    const suggestedName = (ctrl.primary.label || '').trim();
+                    if (suggestedName) {
+                        ctrl.manageGroup.name = suggestedName;
+                        if (ctrl.isDuplicateGroupName()) ctrl.manageGroup.name = '';
+                    }
+                };
+
                 ctrl.closeManageGroup = function () {
                     ctrl.manageGroup = null;
                 };

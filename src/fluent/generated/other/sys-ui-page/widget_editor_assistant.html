@@ -1889,6 +1889,10 @@
                                     <i class="icon-add" style="margin-right: 0.375rem;"></i>
                                     <span>New Group</span>
                                 </button>
+                                <button type="button" class="btn btn-default btn-block we-fav-new-btn" ng-click="ctrl.saveSelectionAsGroup()" ng-disabled="ctrl.loadingInitial || !ctrl.selectionGroupRecords().length" title="Create a favourite group from the ticked records">
+                                    <i class="icon-star-empty" style="margin-right: 0.375rem;"></i>
+                                    <span>Save Selection as Group</span>
+                                </button>
 
                                 <div class="we-fav-list" ng-if="!ctrl.loadingFavourites &amp;&amp; ctrl.favouriteGroups.length &gt; 0">
                                     <div class="we-type-count-item we-fav-group-item" ng-repeat="group in ctrl.favouriteGroups track by group.id" ng-class="{'active': ctrl.isFavouriteGroupActive(group)}" ng-click="!group.loading &amp;&amp; ctrl.toggleFavouriteGroup(group)" ng-keydown="($event.key === 'Enter' || $event.key === ' ') &amp;&amp; ($event.preventDefault() || (!group.loading &amp;&amp; ctrl.toggleFavouriteGroup(group)))" tabindex="0" role="button" aria-pressed="{{!!ctrl.isFavouriteGroupActive(group)}}" title="{{ctrl.isFavouriteGroupActive(group) ? 'Click to remove from related records' : 'Click to add to related records'}}">

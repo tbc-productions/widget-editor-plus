@@ -92,7 +92,7 @@ Search across widget and related script fields from the Widget Editor+ menu.
 Export selected ServiceNow records as XML context for AI tools.
 
 - Discover related records and inspect their relationships in a graph.
-- Select records or update sets, and save favourites and bundles.
+- Select records, recent picks or update sets, and save selections as favourite groups.
 - Include previous versions, field changes, record links and ES12 context.
 - Estimate token counts, with export blocklists and password redaction.
 - **Export Markdown+**: Copy filtered Customer Updates as linked, grouped Markdown.
