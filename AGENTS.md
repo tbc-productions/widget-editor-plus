@@ -71,6 +71,6 @@ Pull requests run the build, formatting, lint and unit suite through the `Build 
 - Omit internal terminology, validation mechanics, test results and minor UI details unless they are essential to understanding the change. Keep technical validation in the PR.
 - Describe changes relative to the previous release. Omit fixes to issues introduced and resolved during development of the current release.
 
-Annotated tags are the source of truth for published release notes. Keep the annotation and release body identical, using concise product sections matching recent releases and Australian English. Use `git tag -a --cleanup=verbatim -F <notes-file>` to preserve Markdown headings.
+Signed annotated tags are the source of truth for published release notes. Keep the annotation and release body identical, using concise product sections matching recent releases and Australian English. Use `git tag -s --cleanup=verbatim -F <notes-file>` to sign the tag and preserve Markdown headings. The release workflow publishes only tags signed by an SSH key listed in `.github/allowed_signers`, and removes the signature block from the release body.
 
-Pushing a `v*` tag triggers `.github/workflows/release.yaml`, which builds and publishes the application ZIP and retrieved update-set XML. Verify workflow success, both assets and matching notes before reporting completion.
+Pushing a `v*` tag triggers `.github/workflows/release.yaml`, which builds and publishes the application ZIP, retrieved update-set XML and `SHA256SUMS`. Verify workflow success, all three assets and matching notes before reporting completion.

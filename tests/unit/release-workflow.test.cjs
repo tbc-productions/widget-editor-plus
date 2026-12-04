@@ -10,6 +10,13 @@ const publishingStep = workflow.split('      - name: Create or Update Release\n'
 const script = publishingStep.split('        run: |\n')[1]
     .split('\n').map(line => line.startsWith('          ') ? line.slice(10) : line).join('\n');
 const notes = '## Widget Editor+\n- Improve formatting.\n\n## General\n- Update tooling.\n';
+const keyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'widget-release-keys-'));
+process.on('exit', () => fs.rmSync(keyDir, { recursive: true, force: true }));
+const signingKey = name => {
+    const file = path.join(keyDir, name);
+    if (!fs.existsSync(file)) execFileSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-C', name, '-f', file]);
+    return { file, publicKey: fs.readFileSync(file + '.pub', 'utf8').trim() };
+};
 
 function runPublisher(t, platform, existing, options = {}) {
     const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'widget-release-test-'));
@@ -28,10 +35,19 @@ function runPublisher(t, platform, existing, options = {}) {
     const git = (...args) => execFileSync('git', args, { cwd, env, stdio: 'pipe' });
     git('init');
     git('commit', '--allow-empty', '-m', 'Fixture');
+    const trusted = signingKey('trusted');
     if (options.lightweight) git('tag', env.TAG_NAME);
     else {
         fs.writeFileSync(path.join(cwd, 'notes'), notes);
-        git('tag', '-a', '--cleanup=verbatim', '-F', 'notes', env.TAG_NAME);
+        if (options.unsigned) git('tag', '-a', '--cleanup=verbatim', '-F', 'notes', env.TAG_NAME);
+        else {
+            const key = options.untrusted ? signingKey('untrusted') : trusted;
+            git('-c', 'gpg.format=ssh', '-c', `user.signingkey=${key.file}`, 'tag', '-s', '--cleanup=verbatim', '-F', 'notes', env.TAG_NAME);
+        }
+    }
+    if (!options.noAllowedSigners) {
+        fs.mkdirSync(path.join(cwd, '.github'));
+        fs.writeFileSync(path.join(cwd, '.github', 'allowed_signers'), `release@example.invalid namespaces="git" ${trusted.publicKey}\n`);
     }
     const remote = path.join(cwd, 'remote.git');
     git('clone', '--bare', cwd, remote);
@@ -95,6 +111,38 @@ test('Publishing rejects lightweight tags before contacting a release service', 
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /annotated tag/);
     assert.deepEqual(requests, []);
+});
+
+test('signed tag notes exclude the signature block', t => {
+    const { result, requests } = runPublisher(t, 'gitea', false);
+    assert.equal(result.status, 0, result.stderr);
+    const published = requests.find(r => r.method === 'POST' && r.body).body.body;
+    assert.equal(published, notes);
+    assert.doesNotMatch(published, /SIGNATURE/);
+});
+
+for (const [name, options, message] of [
+    ['unsigned tags', { unsigned: true }, /not signed by a key in \.github\/allowed_signers/],
+    ['tags signed by an untrusted key', { untrusted: true }, /not signed by a key in \.github\/allowed_signers/],
+    ['releases without an allowed signers file', { noAllowedSigners: true }, /allowed_signers is missing/],
+]) {
+    for (const platform of ['github', 'gitea']) {
+        test(`Publishing rejects ${name} on ${platform} before contacting a release service`, t => {
+            const { result, requests } = runPublisher(t, platform, false, options);
+            assert.notEqual(result.status, 0);
+            assert.match(result.stderr, message);
+            assert.deepEqual(requests, []);
+        });
+    }
+}
+
+test('Both release workflows can verify SSH signatures', () => {
+    const install = /- name: Install signature verification tools\n\s+run: command -v ssh-keygen >\/dev\/null \|\| \(apt-get update && apt-get install -y --no-install-recommends openssh-client\)/;
+    assert.match(workflow, install);
+    assert.ok(workflow.indexOf('Install signature verification tools') < workflow.indexOf('Create or Update Release'));
+    const checks = fs.readFileSync('.github/workflows/checks.yaml', 'utf8');
+    assert.match(checks, install);
+    assert.ok(checks.indexOf('Install signature verification tools') < checks.indexOf('Run unit tests'), 'unit tests sign fixture tags');
 });
 
 test('Gitea lookup errors do not create a replacement release', t => {
