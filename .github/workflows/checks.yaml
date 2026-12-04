@@ -43,5 +43,8 @@ jobs:
           npm run format:check
           npm run lint
 
+      - name: Install signature verification tools
+        run: command -v ssh-keygen >/dev/null || (apt-get update && apt-get install -y --no-install-recommends openssh-client)
+
       - name: Run unit tests
         run: npm run test:unit
