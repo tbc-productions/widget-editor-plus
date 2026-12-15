@@ -1148,6 +1148,36 @@ WidgetEditorAjax.prototype = Object.extendsObject(AbstractAjaxProcessor, {
             });
         }
 
+        var versions = this._customerUpdateVersions(update);
+        if (!versions.target) {
+            return this._answer({
+                success: false,
+                error: 'Compare+ could not find the version captured by this customer update.',
+            });
+        }
+        if (!versions.previous) {
+            return this._answer({
+                success: false,
+                reason: 'no_previous_update_set',
+                error: 'No previous update set found.',
+            });
+        }
+
+        return this._answer({
+            success: true,
+            table: targetRecord.table,
+            record_id: targetRecord.sys_id,
+            version_1: versions.previous.getUniqueValue(),
+            version_2: versions.target.getUniqueValue(),
+        });
+    },
+
+    /**
+     * Finds the version a Customer Update captured and the last version before its update set.
+     * @param {GlideRecord} update - sys_update_xml record.
+     * @returns {{target: ?GlideRecord, previous: ?GlideRecord}} Versions found.
+     */
+    _customerUpdateVersions: function (update) {
         var name = update.getValue('name');
         var updateSet = update.getValue('update_set') || update.getValue('remote_update_set');
         var payload = update.getValue('payload');
@@ -1182,10 +1212,7 @@ WidgetEditorAjax.prototype = Object.extendsObject(AbstractAjaxProcessor, {
         }
 
         if (!target) {
-            return this._answer({
-                success: false,
-                error: 'Compare+ could not find the version captured by this customer update.',
-            });
+            return { target: null, previous: null };
         }
 
         var recordedAt = target.getValue('sys_recorded_at');
@@ -1210,21 +1237,477 @@ WidgetEditorAjax.prototype = Object.extendsObject(AbstractAjaxProcessor, {
         previous.orderByDesc('sys_recorded_at');
         previous.setLimit(1);
         previous.query();
-        if (!previous.next()) {
-            return this._answer({
-                success: false,
-                reason: 'no_previous_update_set',
-                error: 'No previous update set found.',
-            });
-        }
+        return { target: target, previous: previous.next() ? previous : null };
+    },
 
-        return this._answer({
+    ////////////////////////////////////////////////////////////
+    // Update set review
+    ////////////////////////////////////////////////////////////
+
+    REVIEW_REFERENCE_LIMIT: 300,
+
+    _isReviewSetTable: function (table) {
+        return table === 'sys_update_set' || table === 'sys_remote_update_set';
+    },
+
+    _reviewSysId: function (value) {
+        return /^[0-9a-f]{32}$/i.test(String(value || ''));
+    },
+
+    /**
+     * Returns an update set and the child sets of its batch, depth-first.
+     * Accepts `set_table` and `set_id`.
+     * @returns {{success: boolean, sets: Array.<{table: string, id: string, name: string, depth: number}>}} Sets.
+     */
+    getReviewSets: function () {
+        var setTable = String(this.getParameter('set_table') || '');
+        var setId = String(this.getParameter('set_id') || '');
+        if (!this._isReviewSetTable(setTable) || !this._reviewSysId(setId)) {
+            return this._answer({ success: false, error: 'Invalid update set.' });
+        }
+        var root = new GlideRecordSecure(setTable);
+        if (!root.get(setId)) {
+            return this._answer({ success: false, error: 'Update set not found or access denied.' });
+        }
+        var sets = [];
+        var seen = {};
+        var hasParent = root.isValidField('parent');
+        var visit = function (gr, depth) {
+            var id = String(gr.getUniqueValue());
+            if (seen[id] || sets.length >= 200) {
+                return;
+            }
+            seen[id] = true;
+            sets.push({
+                table: setTable,
+                id: id,
+                name: String(gr.getValue('name') || id),
+                state: String(gr.getDisplayValue('state') || ''),
+                depth: depth,
+            });
+            if (!hasParent || depth >= 10) {
+                return;
+            }
+            var children = new GlideRecordSecure(setTable);
+            children.addQuery('parent', id);
+            children.orderBy('name');
+            children.query();
+            while (children.next()) {
+                visit(children, depth + 1);
+            }
+        };
+        visit(root, 0);
+        return this._answer({ success: true, sets: sets });
+    },
+
+    _reviewSnapshot: function (payload, meta) {
+        var parsed = this._parseVersionPayloadAll(payload);
+        return {
+            sys_id: meta.sys_id,
+            sys_created_on: meta.sys_created_on || '',
+            sys_created_by: meta.sys_created_by || '',
+            update_set_name: meta.update_set_name || '',
+            update_set_sys_id: meta.update_set_sys_id || '',
+            update_set_table: meta.update_set_table || '',
+            fields: parsed.fields,
+            display_values: parsed.display_values,
+        };
+    },
+
+    _reviewEmptySnapshot: function (id, label) {
+        return {
+            sys_id: id,
+            sys_created_on: '',
+            sys_created_by: '',
+            update_set_name: label,
+            update_set_sys_id: '',
+            update_set_table: '',
+            fields: {},
+            display_values: {},
+        };
+    },
+
+    _reviewRecordSnapshot: function (gr) {
+        var fields = {};
+        var displayValues = {};
+        var elements = gr.getFields();
+        for (var i = 0; i < elements.size(); i++) {
+            var element = elements.get(i);
+            var name = String(element.getName());
+            if (!element.canRead()) {
+                continue;
+            }
+            fields[name] = element.nil() ? '' : String(element.toString());
+            try {
+                var ed = element.getED();
+                var type = String(ed.getInternalType());
+                if (ed.isReference() || type === 'glide_list' || ed.isChoiceTable()) {
+                    var dv = String(element.getDisplayValue() || '');
+                    if (dv && dv !== fields[name]) {
+                        displayValues[name] = dv;
+                    }
+                }
+            } catch (e) {}
+        }
+        return {
+            sys_id: 'review_current',
+            sys_created_on: String(gr.getValue('sys_updated_on') || ''),
+            sys_created_by: String(gr.getValue('sys_updated_by') || ''),
+            update_set_name: 'Current on this instance',
+            update_set_sys_id: '',
+            update_set_table: '',
+            fields: fields,
+            display_values: displayValues,
+        };
+    },
+
+    _reviewUpdateMeta: function (update) {
+        var local = String(update.getValue('update_set') || '');
+        var setTable = local ? 'sys_update_set' : 'sys_remote_update_set';
+        var setId = local || String(update.getValue('remote_update_set') || '');
+        var setName = '';
+        if (setId) {
+            var set = new GlideRecordSecure(setTable);
+            setName = set.get(setId) ? String(set.getValue('name') || '') : '';
+        }
+        return {
+            sys_id: String(update.getUniqueValue()),
+            sys_created_on: String(update.getValue('sys_updated_on') || ''),
+            sys_created_by: String(update.getValue('sys_updated_by') || ''),
+            update_set_name: setName,
+            update_set_sys_id: setId,
+            update_set_table: setTable,
+        };
+    },
+
+    _reviewVersionMeta: function (version) {
+        return {
+            sys_id: String(version.getUniqueValue()),
+            sys_created_on: String(version.getValue('sys_created_on') || ''),
+            sys_created_by: String(version.getValue('sys_created_by') || ''),
+            update_set_name: String(version.source.name.getValue() || ''),
+            update_set_sys_id: String(version.getValue('source') || ''),
+            update_set_table: 'sys_update_set',
+        };
+    },
+
+    /**
+     * Resolves what Compare+ shows for one customer update in an update set.
+     * Versions mode keeps the version pickers; payload mode compares fixed snapshots.
+     * Accepts `update_id` (sys_update_xml sys_id).
+     * @returns {{success: boolean, mode: string, table: string, record_id: string}} Comparison.
+     */
+    getReviewComparison: function () {
+        var updateId = String(this.getParameter('update_id') || '');
+        var update = new GlideRecordSecure('sys_update_xml');
+        if (!this._reviewSysId(updateId) || !update.get(updateId)) {
+            return this._answer({ success: false, error: 'Customer update not found.' });
+        }
+        var payload = String(update.getValue('payload') || '');
+        var target = this._parseCustomerUpdateTarget(payload, update.getValue('name'));
+        if (!target) {
+            return this._answer(this._reviewXmlOnlyComparison(update, payload));
+        }
+        var deleted = String(update.getValue('action') || '') === 'DELETE';
+        var retrieved = !update.getValue('update_set') && !!update.getValue('remote_update_set');
+        var record = null;
+        try {
+            var candidate = new GlideRecordSecure(target.table);
+            if (candidate.isValid() && candidate.get(target.sys_id)) {
+                record = candidate;
+            }
+        } catch (e) {}
+        var meta = this._reviewUpdateMeta(update);
+        var result = {
             success: true,
-            table: targetRecord.table,
-            record_id: targetRecord.sys_id,
-            version_1: previous.getUniqueValue(),
-            version_2: target.getUniqueValue(),
-        });
+            table: target.table,
+            record_id: target.sys_id,
+            record_name: record ? String(record.getDisplayValue() || '') : String(update.getValue('target_name') || ''),
+            deleted: deleted,
+            retrieved: retrieved,
+            exists: !!record,
+            mode: 'payload',
+        };
+        if (retrieved) {
+            result.created = !deleted && !record;
+            result.left = record
+                ? this._reviewRecordSnapshot(record)
+                : this._reviewEmptySnapshot('review_left', 'Not on this instance');
+            result.right = deleted
+                ? this._reviewEmptySnapshot('review_right', 'Deleted in this update set')
+                : this._reviewSnapshot(payload, meta);
+            result.xml = {
+                left: record ? { kind: 'record' } : { kind: 'none' },
+                right: deleted ? { kind: 'none' } : { kind: 'update', id: meta.sys_id },
+            };
+            return this._answer(result);
+        }
+        var versions = this._customerUpdateVersions(update);
+        result.created = !deleted && !versions.previous;
+        if (deleted) {
+            result.left = this._reviewSnapshot(payload, meta);
+            result.right = this._reviewEmptySnapshot('review_right', 'Deleted in this update set');
+            result.xml = { left: { kind: 'update', id: meta.sys_id }, right: { kind: 'none' } };
+        } else if (versions.target && versions.previous) {
+            result.mode = 'versions';
+            result.version_1 = versions.previous.getUniqueValue();
+            result.version_2 = versions.target.getUniqueValue();
+        } else {
+            result.left = this._reviewEmptySnapshot('review_left', 'Not in an earlier update set');
+            result.right = versions.target
+                ? this._reviewSnapshot(versions.target.getValue('payload'), this._reviewVersionMeta(versions.target))
+                : this._reviewSnapshot(payload, meta);
+            result.xml = {
+                left: { kind: 'none' },
+                right: versions.target
+                    ? { kind: 'version', id: versions.target.getUniqueValue() }
+                    : { kind: 'update', id: meta.sys_id },
+            };
+        }
+        return this._answer(result);
+    },
+
+    /**
+     * Builds an XML-only comparison for updates without one target record, such as choice lists.
+     * @param {GlideRecord} update Customer update.
+     * @param {string} payload Update payload.
+     * @returns {Object} Comparison answer.
+     */
+    _reviewXmlOnlyComparison: function (update, payload) {
+        var target = this._reviewChoiceSetTarget(payload);
+        var record = null;
+        if (target) {
+            var candidate = new GlideRecordSecure('sys_choice_set');
+            record = candidate.get(target.sys_id) ? candidate : null;
+        }
+        var deleted = String(update.getValue('action') || '') === 'DELETE';
+        var retrieved = !update.getValue('update_set') && !!update.getValue('remote_update_set');
+        var meta = this._reviewUpdateMeta(update);
+        var versions = retrieved ? {} : this._customerUpdateVersions(update);
+        var result = {
+            created: !deleted && !retrieved && !versions.previous,
+            success: true,
+            table: target ? target.table : '',
+            record_id: target ? target.sys_id : '',
+            record_name: String(update.getValue('target_name') || ''),
+            deleted: deleted,
+            retrieved: retrieved,
+            exists: !!record,
+            mode: 'payload',
+            xml_only: true,
+        };
+        if (deleted) {
+            result.left = this._reviewEmptySnapshot(meta.sys_id, meta.update_set_name);
+            result.right = this._reviewEmptySnapshot('review_right', 'Deleted in this update set');
+            result.xml = { left: { kind: 'update', id: meta.sys_id }, right: { kind: 'none' } };
+            return result;
+        }
+        if (versions.previous) {
+            var previousMeta = this._reviewVersionMeta(versions.previous);
+            result.left = this._reviewSnapshot('', previousMeta);
+            result.xml = { left: { kind: 'version', id: previousMeta.sys_id } };
+        } else {
+            result.left = this._reviewEmptySnapshot(
+                'review_left',
+                retrieved ? 'Not on this instance' : 'Not in an earlier update set'
+            );
+            result.xml = { left: { kind: 'none' } };
+        }
+        if (versions.target) {
+            var targetMeta = this._reviewVersionMeta(versions.target);
+            result.right = this._reviewSnapshot('', targetMeta);
+            result.xml.right = { kind: 'version', id: targetMeta.sys_id };
+        } else {
+            result.right = this._reviewSnapshot('', meta);
+            result.xml.right = { kind: 'update', id: meta.sys_id };
+        }
+        return result;
+    },
+
+    _reviewChoiceSetTarget: function (payload) {
+        var match = String(payload || '').match(/<sys_choice_set\b[^>]*>[\s\S]*?<sys_id>([0-9a-f]{32})<\/sys_id>/i);
+        return match ? { table: 'sys_choice_set', sys_id: match[1] } : null;
+    },
+
+    _reviewXmlFor: function (kind, id, table, recordId) {
+        if (kind === 'version' || kind === 'update') {
+            if (!this._reviewSysId(id)) {
+                return '';
+            }
+            var gr = new GlideRecordSecure(kind === 'version' ? 'sys_update_version' : 'sys_update_xml');
+            return gr.get(id) ? String(gr.getValue('payload') || '') : '';
+        }
+        if (kind === 'record') {
+            if (!/^[a-z][a-z0-9_]*$/i.test(table) || !this._reviewSysId(recordId)) {
+                return '';
+            }
+            var record = new GlideRecordSecure(table);
+            if (!record.isValid() || !record.get(recordId)) {
+                return '';
+            }
+            return this._reviewRecordXml(record);
+        }
+        return '';
+    },
+
+    _reviewXmlEscape: function (value) {
+        return String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    },
+
+    _reviewRecordXml: function (gr) {
+        var table = String(gr.getRecordClassName());
+        var snapshot = this._reviewRecordSnapshot(gr);
+        var names = Object.keys(snapshot.fields).sort();
+        var lines = ['<?xml version="1.0" encoding="UTF-8"?>', '<record_update table="' + table + '">'];
+        lines.push('<' + table + ' action="INSERT_OR_UPDATE">');
+        for (var i = 0; i < names.length; i++) {
+            var name = names[i];
+            var dv = snapshot.display_values[name];
+            lines.push(
+                '<' +
+                    name +
+                    (dv ? ' display_value="' + this._reviewXmlEscape(dv) + '"' : '') +
+                    '>' +
+                    this._reviewXmlEscape(snapshot.fields[name]) +
+                    '</' +
+                    name +
+                    '>'
+            );
+        }
+        lines.push('</' + table + '>', '</record_update>');
+        return lines.join('\n');
+    },
+
+    _reviewTableHierarchy: function (table) {
+        var names = [];
+        try {
+            var list = new TableUtils(table).getHierarchy();
+            for (var i = 0; i < list.size(); i++) {
+                names.push(String(list.get(i)));
+            }
+        } catch (e) {
+            names = [table];
+        }
+        return names.length ? names : [table];
+    },
+
+    _reviewReferenceFields: function (table) {
+        this._reviewRefFieldCache = this._reviewRefFieldCache || {};
+        if (this._reviewRefFieldCache[table]) {
+            return this._reviewRefFieldCache[table];
+        }
+        var fields = {};
+        var dictionary = new GlideRecord('sys_dictionary');
+        dictionary.addQuery('name', 'IN', this._reviewTableHierarchy(table).join(','));
+        dictionary.addQuery('internal_type', 'IN', 'reference,glide_list,document_id');
+        dictionary.query();
+        while (dictionary.next()) {
+            var element = String(dictionary.getValue('element') || '');
+            var reference = String(dictionary.getValue('reference') || '');
+            if (element && reference && !fields[element]) {
+                fields[element] = { table: reference, label: String(dictionary.getValue('column_label') || element) };
+            }
+        }
+        this._reviewRefFieldCache[table] = fields;
+        return fields;
+    },
+
+    _reviewTableLabel: function (table) {
+        this._reviewTableLabels = this._reviewTableLabels || {};
+        if (!this._reviewTableLabels[table]) {
+            var gr = new GlideRecord('sys_db_object');
+            this._reviewTableLabels[table] = gr.get('name', table) ? String(gr.getValue('label') || table) : table;
+        }
+        return this._reviewTableLabels[table];
+    },
+
+    _reviewCollectReferences: function (payload, wanted) {
+        var match = String(payload || '').match(/<([a-z_][a-z0-9_]*)\s[^>]*action=/i);
+        if (!match) {
+            return;
+        }
+        var refFields = this._reviewReferenceFields(match[1]);
+        var values = this._parseVersionPayloadAll(payload).fields;
+        for (var field in values) {
+            if (!values.hasOwnProperty(field) || !refFields[field]) {
+                continue;
+            }
+            var ids = String(values[field] || '').split(',');
+            for (var i = 0; i < ids.length; i++) {
+                var id = ids[i].trim();
+                if (this._reviewSysId(id) && !wanted[id]) {
+                    wanted[id] = { table: refFields[field].table, field: refFields[field].label };
+                }
+            }
+        }
+    },
+
+    /**
+     * Returns two record XML payloads and the records their reference fields point to.
+     * Accepts `left_kind`/`left_id`, `right_kind`/`right_id` (version, update, record or none),
+     * `table` and `record_id` (for record).
+     * @returns {{success: boolean, left: string, right: string, refs: Object}} XML and references.
+     */
+    getReviewXml: function () {
+        var table = String(this.getParameter('table') || '');
+        var recordId = String(this.getParameter('record_id') || '');
+        var left = this._reviewXmlFor(
+            String(this.getParameter('left_kind') || ''),
+            String(this.getParameter('left_id') || ''),
+            table,
+            recordId
+        );
+        var right = this._reviewXmlFor(
+            String(this.getParameter('right_kind') || ''),
+            String(this.getParameter('right_id') || ''),
+            table,
+            recordId
+        );
+        var wanted = {};
+        this._reviewCollectReferences(left, wanted);
+        this._reviewCollectReferences(right, wanted);
+        var byTable = {};
+        var count = 0;
+        for (var id in wanted) {
+            if (!wanted.hasOwnProperty(id) || count >= this.REVIEW_REFERENCE_LIMIT) {
+                continue;
+            }
+            count++;
+            if (!byTable[wanted[id].table]) {
+                byTable[wanted[id].table] = [];
+            }
+            byTable[wanted[id].table].push(id);
+        }
+        var refs = {};
+        for (var refTable in byTable) {
+            if (!byTable.hasOwnProperty(refTable)) {
+                continue;
+            }
+            var found = {};
+            try {
+                var gr = new GlideRecordSecure(refTable);
+                if (gr.isValid()) {
+                    gr.addQuery('sys_id', 'IN', byTable[refTable].join(','));
+                    gr.query();
+                    while (gr.next()) {
+                        found[String(gr.getUniqueValue())] = String(gr.getDisplayValue() || '');
+                    }
+                }
+            } catch (e) {}
+            var label = this._reviewTableLabel(refTable);
+            for (var j = 0; j < byTable[refTable].length; j++) {
+                var refId = byTable[refTable][j];
+                var exists = found.hasOwnProperty(refId);
+                refs[refId] = {
+                    table: refTable,
+                    table_label: label,
+                    field: wanted[refId].field,
+                    display: exists ? found[refId] : '',
+                    exists: exists,
+                };
+            }
+        }
+        return this._answer({ success: true, left: left, right: right, refs: refs });
     },
 
     /**
@@ -1713,6 +2196,22 @@ WidgetEditorAjax.prototype = Object.extendsObject(AbstractAjaxProcessor, {
             if (hasMore) {
                 results.pop();
             }
+        }
+
+        if (page === 1) {
+            var reviewTables = [];
+            var setTables = ['sys_update_set', 'sys_remote_update_set'];
+            for (var s = 0; s < setTables.length; s++) {
+                var setGr = new GlideRecordSecure(setTables[s]);
+                var setLabel = this._reviewTableLabel(setTables[s]);
+                if (
+                    setGr.canRead() &&
+                    (!search || setLabel.toLowerCase().indexOf(search) !== -1 || setTables[s].indexOf(search) !== -1)
+                ) {
+                    reviewTables.push({ name: setTables[s], label: setLabel, review: true });
+                }
+            }
+            results = reviewTables.concat(results);
         }
 
         return this._answer({
@@ -2237,7 +2736,8 @@ WidgetEditorAjax.prototype = Object.extendsObject(AbstractAjaxProcessor, {
         var search = String(this.getParameter('search') || '');
         var page = parseInt(this.getParameter('page') || '1', 10) || 1;
         var pageSize = 50;
-        if (this.DIFF_ALLOWED_TABLES.length > 0 && this.DIFF_ALLOWED_TABLES.indexOf(table) === -1) {
+        var isSet = this._isReviewSetTable(table);
+        if (!isSet && this.DIFF_ALLOWED_TABLES.length > 0 && this.DIFF_ALLOWED_TABLES.indexOf(table) === -1) {
             return this._answer({
                 success: false,
                 error: 'Table not allowed: ' + table,
@@ -2249,7 +2749,11 @@ WidgetEditorAjax.prototype = Object.extendsObject(AbstractAjaxProcessor, {
         if (search) {
             gr.addQuery('name', 'CONTAINS', search);
         }
-        gr.orderBy('name');
+        if (isSet) {
+            gr.orderByDesc('sys_updated_on');
+        } else {
+            gr.orderBy('name');
+        }
         gr.chooseWindow(offset, offset + pageSize + 1);
         gr.query();
 

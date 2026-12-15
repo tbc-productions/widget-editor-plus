@@ -218,6 +218,15 @@
     var isEmbedded = pageConfig.da_iframe === 'true';
     var isFromList = pageConfig.da_source === 'list';
 
+    var reviewSetTable =
+        !isEmbedded && recordId && (tableParam === 'sys_update_set' || tableParam === 'sys_remote_update_set')
+            ? tableParam
+            : '';
+    var reviewSetId = reviewSetTable ? recordId : '';
+    var reviewInitialUpdate = reviewSetTable ? pageConfig.update || '' : '';
+    var initialView = pageConfig.view === 'xml' && !isEmbedded ? 'xml' : 'fields';
+    var assistantPageSysId = pageConfig.assistantPageSysId || '';
+
     var diffPageSysId = pageConfig.diffPageSysId || '';
     var widgetEditorSysId = pageConfig.widgetEditorSysId || '';
 
@@ -252,8 +261,16 @@
 
     //////// Pure helpers ////////////////////////////////////////////////////////
 
+    var MARKDOWN_AJAX_METHODS = { getMemberPage: true, getRelatedContext: true };
+
     function _ajax(method, params, cb) {
-        var ga = new GlideAjax(method === 'getCreditComparison' ? 'WidgetEditorCreditAjax' : 'WidgetEditorAjax');
+        var ga = new GlideAjax(
+            method === 'getCreditComparison'
+                ? 'WidgetEditorCreditAjax'
+                : MARKDOWN_AJAX_METHODS[method]
+                  ? 'WidgetEditorMarkdownAjax'
+                  : 'WidgetEditorAjax'
+        );
         ga.addParam('sysparm_name', method === 'getCreditComparison' ? 'getComparison' : method);
         for (var k in params) {
             if (params.hasOwnProperty(k)) {
@@ -607,6 +624,24 @@
                     var _errors = [];
                     var _tableHasNoTracking = false;
                     var _changedBelowRaf = null;
+                    let _reviewComparison = null;
+                    let _loadToken = 0;
+
+                    ctrl.viewMode = initialView;
+                    ctrl.sortMode = 'default';
+                    ctrl.openMenu = '';
+                    ctrl.reviewDeleted = false;
+                    ctrl.reviewCreated = false;
+                    ctrl.reviewRecordExists = true;
+                    ctrl.related = {
+                        collapsed: {},
+                        expanded: false,
+                        groups: [],
+                        height: 150,
+                        loading: false,
+                        total: 0,
+                    };
+                    ctrl.xml = { copied: false, error: '', identical: false, loading: false, wrap: true };
 
                     function _updateChangedBelowIndicator() {
                         if (ctrl.expandedIndex !== null || ctrl.expandedExtraIndex !== null || ctrl.expandedString) {
@@ -619,6 +654,12 @@
                             return;
                         }
                         var viewportBottom = window.innerHeight || document.documentElement.clientHeight || 0;
+                        var footer = document.querySelector('.we-related-footer');
+                        var footerHeight = footer
+                            ? Math.max(0, viewportBottom - footer.getBoundingClientRect().top)
+                            : 0;
+                        document.documentElement.style.setProperty('--we-footer-h', footerHeight + 'px');
+                        viewportBottom -= footerHeight;
                         var hasBelow = false;
                         for (var i = 0; i < changedElements.length; i++) {
                             var rect = changedElements[i].getBoundingClientRect();
@@ -656,7 +697,8 @@
                         var combined = ctrl.rawFields.concat(ctrl.extraFields || []).filter(function (f) {
                             return f.key !== 'sys_updated_by'; // Shown in the pinned metadata row.
                         });
-                        if (!ctrl.showChangedFieldsFirst) {
+                        var sortMode = ctrl.sortMode === 'changed_only' && isEmbedded ? 'changed_first' : ctrl.sortMode;
+                        if (sortMode === 'default') {
                             ctrl.fields = combined;
                         } else {
                             var changed = [];
@@ -670,14 +712,29 @@
                                     unchanged.push(f);
                                 }
                             }
-                            ctrl.fields = changed.concat(unchanged);
+                            ctrl.fields = sortMode === 'changed_only' ? changed : changed.concat(unchanged);
                         }
                         _scheduleChangedBelowIndicatorUpdate();
                     }
 
-                    ctrl.toggleShowChangedFieldsFirst = function () {
-                        ctrl.showChangedFieldsFirst = !ctrl.showChangedFieldsFirst;
+                    ctrl.sortOptions = [
+                        { label: 'Default order', value: 'default' },
+                        { label: 'Changed fields first', value: 'changed_first' },
+                        { label: 'Changed fields only', value: 'changed_only' },
+                    ];
+
+                    ctrl.toggleMenu = function (name, event) {
+                        if (event) event.stopPropagation();
+                        ctrl.openMenu = ctrl.openMenu === name ? '' : name;
+                    };
+
+                    ctrl.setSortMode = function (mode) {
+                        ctrl.openMenu = '';
+                        if (ctrl.sortMode === mode) return;
+                        ctrl.sortMode = mode;
+                        ctrl.showChangedFieldsFirst = mode !== 'default';
                         _sortFields();
+                        _cachedUserPrefs.compareSort = mode;
                         _cachedUserPrefs.showChangedFieldsFirst = ctrl.showChangedFieldsFirst;
                         _ajax('saveUserPrefs', {
                             value: JSON.stringify(_cachedUserPrefs),
@@ -737,8 +794,12 @@
                         });
                     }
 
+                    function _isPayloadReview() {
+                        return !!(_reviewComparison && _reviewComparison.mode === 'payload');
+                    }
+
                     function _validateRightSelection() {
-                        if (creditUpdateId) return;
+                        if (creditUpdateId || _isPayloadReview()) return;
                         if (_currentRightId !== 'current') {
                             var eligible = _getEligibleRightVersions();
                             if (
@@ -1058,6 +1119,8 @@
                         }
 
                         $timeout(_scheduleChangedBelowIndicatorUpdate, 0, false);
+                        if (reviewSetTable) _autoViewMode();
+                        if (ctrl.viewMode === 'xml') _scheduleXml();
                     }
 
                     ctrl.canExportXml = function () {
@@ -1326,6 +1389,10 @@
                     };
                     function _syncMergeUrl() {
                         if (!window.history || !window.location || !/^https?:$/.test(window.location.protocol)) return;
+                        if (reviewSetTable) {
+                            _syncReviewUrl();
+                            return;
+                        }
                         var params = {
                             table: tableParam,
                             record_id: recordId,
@@ -1335,6 +1402,7 @@
                                     : ctrl.leftVersionId,
                             version_2: ctrl.rightVersionId === 'current' ? undefined : ctrl.rightVersionId,
                             merge_field: ctrl.merge ? ctrl.merge.key : undefined,
+                            view: ctrl.viewMode === 'xml' ? 'xml' : undefined,
                         };
                         window.WE_COMPARE_URL = _navUrl(diffPageSysId, 'widget_editor_diff', params);
                         window.history.replaceState(
@@ -2173,9 +2241,23 @@
                                 if (_cachedUserPrefs.hasOwnProperty('wordWrap')) {
                                     ctrl.wordWrap = !!_cachedUserPrefs.wordWrap;
                                 }
-                                if (_cachedUserPrefs.hasOwnProperty('showChangedFieldsFirst')) {
+                                const savedSort = _cachedUserPrefs.compareSort;
+                                if (
+                                    savedSort === 'default' ||
+                                    savedSort === 'changed_first' ||
+                                    savedSort === 'changed_only' ||
+                                    _cachedUserPrefs.hasOwnProperty('showChangedFieldsFirst')
+                                ) {
                                     _apply(function () {
-                                        ctrl.showChangedFieldsFirst = !!_cachedUserPrefs.showChangedFieldsFirst;
+                                        ctrl.sortMode =
+                                            savedSort === 'default' ||
+                                            savedSort === 'changed_first' ||
+                                            savedSort === 'changed_only'
+                                                ? savedSort
+                                                : _cachedUserPrefs.showChangedFieldsFirst
+                                                  ? 'changed_first'
+                                                  : 'default';
+                                        ctrl.showChangedFieldsFirst = ctrl.sortMode !== 'default';
                                         _sortFields();
                                     });
                                 }
@@ -2183,216 +2265,1614 @@
                         }
                     });
 
-                    if (!recordId && !daToken) {
-                        ctrl.noRecordSelected = true;
-                        _pending++;
-                        _ajax('getDiffFieldDefs', { table: tableParam }, function (data) {
-                            if (data.success) {
-                                _apply(function () {
-                                    ctrl.tableLabel = data.table_label || '';
-                                });
-                            } else if (data.error === 'Table does not track versions') {
-                                _apply(function () {
-                                    ctrl.tableNoVersions = true;
-                                    ctrl.tableLabel = data.table_label || '';
-                                });
-                            } else {
-                                _errors.push(data.error || 'Field definitions load failed');
-                            }
-                            _onLoaded();
-                        });
-                    } else {
-                        _pending++;
-                        _ajax('getDiffFieldDefs', { table: tableParam }, function (data) {
-                            if (data.success && data.fields && data.fields.length > 0) {
-                                _fieldDefs = data.fields;
-                                _extraFieldDefs = data.extra_fields || [];
-                                // Partition into simple fields and script/code fields, keeping overall order
-                                var simple = [];
-                                var code = [];
-                                var fields = [];
-                                for (var i = 0; i < data.fields.length; i++) {
-                                    var fd = data.fields[i];
-                                    if (fd.renderAs === 'code' || fd.type === 'html' || fd.type === 'html_script') {
-                                        var scriptObj = {
-                                            isScript: true,
-                                            isExtra: false,
-                                            key: fd.key,
-                                            label: fd.label,
-                                            language:
-                                                fd.language ||
-                                                (fd.type === 'html' || fd.type === 'html_script'
-                                                    ? 'html'
-                                                    : 'plaintext'),
-                                            reference: fd.reference,
-                                            changed: false,
-                                            counts: null,
-                                            scriptIndex: code.length,
-                                        };
-                                        code.push(scriptObj);
-                                        fields.push(scriptObj);
-                                    } else {
-                                        var simpleObj = Object.assign({}, fd);
-                                        simpleObj.isScript = false;
-                                        simpleObj.isExtra = false;
-                                        simple.push(simpleObj);
-                                        fields.push(simpleObj);
-                                    }
-                                }
-                                _apply(function () {
-                                    ctrl.simpleFields = simple;
-                                    ctrl.scriptFields = code;
-                                    ctrl.rawFields = fields;
-                                    ctrl.fields = fields.slice();
-                                    _sortFields();
-                                    ctrl.tableLabel = data.table_label || '';
-                                });
-                            } else if (data.error === 'Table does not track versions') {
-                                _tableHasNoTracking = true;
-                                _apply(function () {
-                                    ctrl.tableLabel = data.table_label || '';
-                                });
-                            } else {
-                                _errors.push(data.error || 'Field definitions load failed');
-                            }
-                            _onLoaded();
-                        });
+                    //////// Record switching ////////////////////////////////////////////////
 
-                        if (creditUpdateId) {
-                            _pending++;
-                            _ajax('getCreditComparison', { sysparm_update: creditUpdateId }, function (data) {
-                                if (data.success && data.table === tableParam && data.record === recordId) {
-                                    _leftVersionData = data.left;
-                                    _rightVersionData = data.right;
-                                    _currentLeftId = ctrl.leftVersionId = data.left.sys_id;
-                                    _currentRightId = ctrl.rightVersionId = data.right.sys_id;
-                                    _versionCache[data.left.sys_id] = data.left;
-                                    _versionCache[data.right.sys_id] = data.right;
-                                    _allVersionsData = [data.right, data.left];
-                                    _recordData = {
-                                        sys_id: recordId,
-                                        name: data.recordName,
-                                        canWrite: false,
-                                        values: data.right.fields,
+                    const CACHEABLE_METHODS = {
+                        getDiffFieldDefs: true,
+                        getRecordForDiff: true,
+                        getRelatedContext: true,
+                        getReviewComparison: true,
+                        getReviewXml: true,
+                        getVersionForTable: true,
+                        getVersionsForTable: true,
+                    };
+                    const _reviewCache = {};
+                    let _reviewCacheSize = 0;
+
+                    function _cachedAjax(method, params, cb) {
+                        if (!reviewSetTable || !CACHEABLE_METHODS[method]) {
+                            _ajax(method, params, cb);
+                            return;
+                        }
+                        const key =
+                            method +
+                            '|' +
+                            Object.keys(params)
+                                .sort()
+                                .map(function (name) {
+                                    return name + '=' + params[name];
+                                })
+                                .join('&');
+                        const entry = _reviewCache[key];
+                        if (entry && entry.data) {
+                            setTimeout(function () {
+                                cb(entry.data);
+                            }, 0);
+                            return;
+                        }
+                        if (entry) {
+                            entry.waiting.push(cb);
+                            return;
+                        }
+                        if (_reviewCacheSize > 400) {
+                            Object.keys(_reviewCache).forEach(function (name) {
+                                delete _reviewCache[name];
+                            });
+                            _reviewCacheSize = 0;
+                        }
+                        const created = { data: null, waiting: [cb] };
+                        _reviewCache[key] = created;
+                        _reviewCacheSize++;
+                        _ajax(method, params, function (data) {
+                            if (data && data.success) created.data = data;
+                            else delete _reviewCache[key];
+                            created.waiting.splice(0).forEach(function (fn) {
+                                fn(data);
+                            });
+                        });
+                    }
+
+                    function _loadAjax(method, params, cb) {
+                        const token = _loadToken;
+                        _cachedAjax(method, params, function (data) {
+                            if (token === _loadToken) cb(data);
+                        });
+                    }
+
+                    function _applyReviewPayload() {
+                        const data = _reviewComparison;
+                        _leftVersionData = data.left;
+                        _rightVersionData = data.right;
+                        _currentLeftId = ctrl.leftVersionId = data.left.sys_id;
+                        _currentRightId = ctrl.rightVersionId = data.right.sys_id;
+                        _versionCache[data.left.sys_id] = data.left;
+                        _versionCache[data.right.sys_id] = data.right;
+                        _allVersionsData = [data.right, data.left];
+                        const rightFields = data.right.fields || {};
+                        _recordData = {
+                            canWrite: false,
+                            name: data.record_name || '',
+                            sys_id: recordId,
+                            values: Object.keys(rightFields).length ? rightFields : data.left.fields || {},
+                        };
+                    }
+
+                    function _disposeDiffEditor(editor) {
+                        if (!editor) return;
+                        try {
+                            const model = editor.getModel();
+                            editor.dispose();
+                            if (model) {
+                                if (model.original) model.original.dispose();
+                                if (model.modified) model.modified.dispose();
+                            }
+                        } catch (e) {}
+                    }
+
+                    function _resetRecordState() {
+                        _loadToken++;
+                        if (ctrl.expandedIndex !== null || ctrl.expandedExtraIndex !== null || ctrl.expandedString) {
+                            ctrl.collapseAnyExpanded();
+                        }
+                        Object.keys(ctrl.editors).forEach(function (key) {
+                            _disposeDiffEditor(ctrl.editors[key]);
+                        });
+                        Object.keys(ctrl.extraEditors).forEach(function (key) {
+                            _disposeDiffEditor(ctrl.extraEditors[key]);
+                        });
+                        _recordData = null;
+                        _savedRecordData = null;
+                        _fieldDefs = null;
+                        _extraFieldDefs = null;
+                        _leftVersionData = null;
+                        _leftIsCurrentSaved = false;
+                        _rightVersionData = null;
+                        _allVersionsData = [];
+                        _versionCache = {};
+                        _currentLeftId = '';
+                        _currentRightId = 'current';
+                        _exportLeftValues = {};
+                        _exportRightValues = {};
+                        _pending = 0;
+                        _errors = [];
+                        _tableHasNoTracking = false;
+                        _reviewComparison = null;
+                        _mergedFields = Object.create(null);
+                        _xmlKey = '';
+                        Object.assign(ctrl, {
+                            canWrite: false,
+                            creditComparison: false,
+                            currentIsUnsaved: false,
+                            currentMeta: { by: '', date: '', usn: '' },
+                            editors: {},
+                            eligibleRightVersions: [],
+                            errorMsg: '',
+                            extraChangedScriptFields: [],
+                            extraChangedSimpleFields: [],
+                            extraEditors: {},
+                            extraFields: [],
+                            extraLeftDisplayFields: {},
+                            extraLeftFields: {},
+                            extraLeftListDisplay: {},
+                            extraLeftRefDisplay: {},
+                            extraRightDisplayFields: {},
+                            extraRightFields: {},
+                            extraRightListDisplay: {},
+                            extraRightRefDisplay: {},
+                            fields: [],
+                            leftDisplayFields: {},
+                            leftFields: {},
+                            leftListDisplay: {},
+                            leftRefDisplay: {},
+                            leftVersionId: '',
+                            leftVersionOptions: [],
+                            loading: true,
+                            loadingLeft: false,
+                            loadingRight: false,
+                            merge: null,
+                            mergeMessage: '',
+                            mergeMode: false,
+                            metaLeft: {},
+                            metaRight: {},
+                            noRecordSelected: false,
+                            noVersions: false,
+                            openVersionCol: null,
+                            rawFields: [],
+                            recordName: '',
+                            recordNotFound: false,
+                            recordSysPolicy: '',
+                            recordSysPolicyDisplay: '',
+                            reviewDeleted: false,
+                            reviewCreated: false,
+                            reviewRecordExists: true,
+                            reviewXmlOnly: false,
+                            rightDisplayFields: {},
+                            rightFields: {},
+                            rightListDisplay: {},
+                            rightRefDisplay: {},
+                            rightVersionId: 'current',
+                            savedMeta: { by: '', date: '', usn: '' },
+                            scriptFields: [],
+                            simpleFields: [],
+                            tableLabel: '',
+                            tableNoVersions: false,
+                            versionsData: [],
+                        });
+                        ctrl.related.groups = [];
+                        ctrl.related.total = 0;
+                        ctrl.xml.error = '';
+                        ctrl.xml.identical = false;
+                    }
+
+                    //////// Update set review /////////////////////////////////////////////////
+
+                    const VIEWED_KEY = 'we_compare_viewed_' + reviewSetTable + '_' + reviewSetId;
+                    const SIDEBAR_MIN = 260;
+                    const FILTER_OPERATORS = {
+                        choice: [
+                            { label: 'is', symbol: '=', value: 'is' },
+                            { label: 'is not', symbol: '\u2260', value: 'is_not' },
+                        ],
+                        date: [
+                            { label: 'on', symbol: 'on', value: 'on' },
+                            { label: 'not on', symbol: 'not on', value: 'not_on' },
+                            { label: 'before', symbol: '<', value: 'before' },
+                            { label: 'at or before', symbol: '\u2264', value: 'at_or_before' },
+                            { label: 'after', symbol: '>', value: 'after' },
+                            { label: 'at or after', symbol: '\u2265', value: 'at_or_after' },
+                        ],
+                        string: [
+                            { label: 'is', symbol: '=', value: 'is' },
+                            { label: 'is not', symbol: '\u2260', value: 'is_not' },
+                            { label: 'contains', symbol: 'contains', value: 'contains' },
+                            { label: 'does not contain', symbol: 'does not contain', value: 'not_contains' },
+                            { label: 'starts with', symbol: 'starts with', value: 'starts_with' },
+                            { label: 'ends with', symbol: 'ends with', value: 'ends_with' },
+                            { label: 'is empty', symbol: 'is empty', value: 'empty' },
+                            { label: 'is not empty', symbol: 'is not empty', value: 'not_empty' },
+                        ],
+                    };
+                    ctrl.reviewFilterFields = [
+                        {
+                            choices: [
+                                { label: 'Delete', value: 'DELETE' },
+                                { label: 'Insert or update', value: 'INSERT_OR_UPDATE' },
+                            ],
+                            label: 'Action',
+                            type: 'choice',
+                            value: 'action',
+                        },
+                        { label: 'Created', type: 'date', value: 'createdOn' },
+                        { label: 'Created by', type: 'string', value: 'createdBy' },
+                        { label: 'Name', type: 'string', value: 'updateName' },
+                        { label: 'Target name', type: 'string', value: 'targetName' },
+                        { label: 'Type', type: 'string', value: 'updateType' },
+                        { label: 'Updated', type: 'date', value: 'updatedOn' },
+                        { label: 'Updated by', type: 'string', value: 'updatedBy' },
+                    ];
+
+                    function _readViewed() {
+                        if (!reviewSetTable) return {};
+                        try {
+                            const stored = JSON.parse(window.sessionStorage.getItem(VIEWED_KEY) || '{}');
+                            return stored && typeof stored === 'object' ? stored : {};
+                        } catch (e) {
+                            return {};
+                        }
+                    }
+
+                    ctrl.review = {
+                        active: !!reviewSetTable,
+                        applied: null,
+                        collapsed: false,
+                        error: '',
+                        filter: { field: 'updatedOn', operator: 'at_or_after', value: '' },
+                        filterOpen: false,
+                        loading: !!reviewSetTable,
+                        order: [],
+                        rowCount: 0,
+                        search: '',
+                        selected: null,
+                        setId: reviewSetId,
+                        setName: '',
+                        setTable: reviewSetTable,
+                        setTableLabel:
+                            reviewSetTable === 'sys_remote_update_set' ? 'Retrieved Update Set' : 'Update Set',
+                        sets: [],
+                        tree: [],
+                        viewed: _readViewed(),
+                        visible: [],
+                        width: 320,
+                    };
+
+                    function _updateIdOf(row) {
+                        return (row && (row.updateId || (row.table === 'sys_update_xml' ? row.id : ''))) || '';
+                    }
+
+                    function _reviewStatus(row) {
+                        return row.action === 'DELETE' ? 'deleted' : row.isNew ? 'added' : 'changed';
+                    }
+
+                    function _buildReviewTree(rows) {
+                        const nodes = {};
+                        const groups = {};
+                        const tree = [];
+                        const multipleSets = ctrl.review.sets.length > 1;
+                        function group(key, label, order, parentList, level) {
+                            if (!groups[key]) {
+                                groups[key] = {
+                                    children: [],
+                                    expanded: true,
+                                    group: true,
+                                    key: key,
+                                    label: label,
+                                    level: level,
+                                    order: order,
+                                };
+                                parentList.push(groups[key]);
+                            }
+                            return groups[key];
+                        }
+                        rows.forEach(function (row) {
+                            const set = row.sourceSet || { id: reviewSetId, name: ctrl.review.setName };
+                            let list = tree;
+                            let level = 1;
+                            if (multipleSets) {
+                                const setIndex = ctrl.review.sets.findIndex(function (item) {
+                                    return item.id === set.id;
+                                });
+                                list = group('set:' + set.id, set.name, setIndex, tree, 1).children;
+                                level = 2;
+                            }
+                            const path = (row.ancestors || []).concat([row]);
+                            const top = path[0];
+                            const typeGroup = group(
+                                set.id + '|type:' + (top.type || ''),
+                                top.type || 'Other',
+                                typeof top.typeOrder === 'number' ? top.typeOrder : 10000,
+                                list,
+                                level
+                            );
+                            let parent = typeGroup;
+                            path.forEach(function (item, index) {
+                                const key = set.id + '|' + item.table + ':' + item.id;
+                                let node = nodes[key];
+                                if (!node) {
+                                    node = {
+                                        children: [],
+                                        context: true,
+                                        expanded: true,
+                                        id: item.id,
+                                        key: key,
+                                        level: parent.level + 1,
+                                        name: item.name || item.id,
+                                        parent: parent,
+                                        row: null,
+                                        status: 'context',
+                                        table: item.table,
+                                        type: item.type || '',
                                     };
+                                    nodes[key] = node;
+                                    parent.children.push(node);
+                                }
+                                if (index === path.length - 1) {
+                                    node.context = false;
+                                    node.name = row.name || node.name;
+                                    node.row = row;
+                                    node.secondary = (row.secondary || []).join(', ');
+                                    node.status = _reviewStatus(row);
+                                    node.type = row.type || node.type;
+                                }
+                                parent = node;
+                            });
+                        });
+                        function sortList(list) {
+                            list.sort(function (a, b) {
+                                if (a.group && b.group) return a.order - b.order || a.label.localeCompare(b.label);
+                                return String(a.name || a.label).localeCompare(String(b.name || b.label));
+                            });
+                            list.forEach(function (item) {
+                                sortList(item.children);
+                            });
+                        }
+                        sortList(tree);
+                        return tree;
+                    }
+
+                    function _filterField(name) {
+                        return ctrl.reviewFilterFields.find(function (field) {
+                            return field.value === name;
+                        });
+                    }
+
+                    ctrl.reviewOperators = function () {
+                        const field = _filterField(ctrl.review.filter.field);
+                        return FILTER_OPERATORS[field ? field.type : 'string'];
+                    };
+
+                    ctrl.reviewFilterType = function () {
+                        const field = _filterField(ctrl.review.filter.field);
+                        return field ? field.type : 'string';
+                    };
+
+                    ctrl.onReviewFilterFieldChange = function () {
+                        const field = _filterField(ctrl.review.filter.field);
+                        const operators = FILTER_OPERATORS[field.type];
+                        if (
+                            !operators.some(function (op) {
+                                return op.value === ctrl.review.filter.operator;
+                            })
+                        ) {
+                            ctrl.review.filter.operator = operators[field.type === 'date' ? 5 : 0].value;
+                        }
+                        ctrl.review.filter.value = field.type === 'choice' ? field.choices[0].value : '';
+                    };
+
+                    function _pad(value) {
+                        return (value < 10 ? '0' : '') + value;
+                    }
+
+                    function _localDateTime(date) {
+                        return (
+                            date.getFullYear() +
+                            '-' +
+                            _pad(date.getMonth() + 1) +
+                            '-' +
+                            _pad(date.getDate()) +
+                            ' ' +
+                            _pad(date.getHours()) +
+                            ':' +
+                            _pad(date.getMinutes()) +
+                            ':' +
+                            _pad(date.getSeconds())
+                        );
+                    }
+
+                    function _utcToLocal(value) {
+                        if (!value) return '';
+                        const date = new Date(value.replace(' ', 'T') + 'Z');
+                        return isNaN(date.getTime()) ? '' : _localDateTime(date);
+                    }
+
+                    function _normaliseLocal(value) {
+                        const match = String(value || '')
+                            .trim()
+                            .match(/^(\d{4}-\d{2}-\d{2})(?:[ T](\d{2}:\d{2})(:\d{2})?)?$/);
+                        if (!match) return '';
+                        return match[1] + ' ' + (match[2] || '00:00') + (match[3] || ':00');
+                    }
+
+                    function _rowMatchesFilter(row, filter) {
+                        if (!filter) return true;
+                        const field = _filterField(filter.field);
+                        const raw = String(row[filter.field] || '');
+                        if (field.type === 'choice') {
+                            return filter.operator === 'is' ? raw === filter.value : raw !== filter.value;
+                        }
+                        if (field.type === 'date') {
+                            const local = _utcToLocal(raw);
+                            const wanted = _normaliseLocal(filter.value);
+                            if (!local || !wanted) return false;
+                            switch (filter.operator) {
+                                case 'on':
+                                    return local.slice(0, 10) === wanted.slice(0, 10);
+                                case 'not_on':
+                                    return local.slice(0, 10) !== wanted.slice(0, 10);
+                                case 'before':
+                                    return local < wanted;
+                                case 'at_or_before':
+                                    return local <= wanted;
+                                case 'after':
+                                    return local > wanted;
+                                default:
+                                    return local >= wanted;
+                            }
+                        }
+                        const value = raw.toLowerCase();
+                        const wantedText = String(filter.value || '').toLowerCase();
+                        switch (filter.operator) {
+                            case 'is':
+                                return value === wantedText;
+                            case 'is_not':
+                                return value !== wantedText;
+                            case 'contains':
+                                return value.indexOf(wantedText) !== -1;
+                            case 'not_contains':
+                                return value.indexOf(wantedText) === -1;
+                            case 'starts_with':
+                                return value.indexOf(wantedText) === 0;
+                            case 'ends_with':
+                                return value.slice(-wantedText.length) === wantedText;
+                            case 'empty':
+                                return !value;
+                            default:
+                                return !!value;
+                        }
+                    }
+
+                    ctrl.isReviewViewed = function (node) {
+                        const row = node && node.row;
+                        const id = _updateIdOf(row);
+                        return !!(id && ctrl.review.viewed[id] === (row.updatedOn || ''));
+                    };
+
+                    function _refreshReviewTree() {
+                        const review = ctrl.review;
+                        const search = review.search.trim().toLowerCase();
+                        const filter = review.applied;
+                        const visible = [];
+                        const order = [];
+                        let rowCount = 0;
+                        function visit(item) {
+                            let ownMatch = false;
+                            if (item.row) {
+                                rowCount++;
+                                const text = (item.name + ' ' + (item.secondary || '') + ' ' + item.type).toLowerCase();
+                                ownMatch =
+                                    _rowMatchesFilter(item.row, filter) && (!search || text.indexOf(search) !== -1);
+                            }
+                            item.matchCount = ownMatch ? 1 : 0;
+                            item.viewedCount = ownMatch && ctrl.isReviewViewed(item) ? 1 : 0;
+                            item.children.forEach(function (child) {
+                                visit(child);
+                                item.matchCount += child.matchCount;
+                                item.viewedCount += child.viewedCount;
+                            });
+                            item.ownMatch = ownMatch;
+                        }
+                        review.tree.forEach(visit);
+                        review.hasContext = review.tree.some(function hasContext(item) {
+                            return item.status === 'context' || item.children.some(hasContext);
+                        });
+                        const narrowed = !!(search || filter);
+                        function flatten(item) {
+                            if (!item.matchCount) return;
+                            visible.push(item);
+                            if (item.ownMatch) order.push(item);
+                            if (item.expanded || narrowed) item.children.forEach(flatten);
+                            else
+                                item.children.forEach(function collect(child) {
+                                    if (child.ownMatch) order.push(child);
+                                    child.children.forEach(collect);
+                                });
+                        }
+                        review.tree.forEach(flatten);
+                        review.visible = visible;
+                        review.order = order;
+                        review.rowCount = rowCount;
+                    }
+
+                    ctrl.reviewPosition = function () {
+                        return ctrl.review.order.indexOf(ctrl.review.selected) + 1;
+                    };
+
+                    ctrl.onReviewSearch = function () {
+                        _refreshReviewTree();
+                    };
+
+                    ctrl.toggleReviewFilter = function () {
+                        ctrl.review.filterOpen = !ctrl.review.filterOpen;
+                        if (ctrl.review.filterOpen && !ctrl.review.filter.value && ctrl.review.selected) {
+                            const row = ctrl.review.selected.row;
+                            if (ctrl.reviewFilterType() === 'date' && row) {
+                                ctrl.review.filter.value = _utcToLocal(row.updatedOn);
+                            }
+                        }
+                    };
+
+                    ctrl.runReviewFilter = function () {
+                        const filter = ctrl.review.filter;
+                        const type = ctrl.reviewFilterType();
+                        if (type === 'date' && !_normaliseLocal(filter.value)) {
+                            ctrl.review.filterError = 'Enter a date as YYYY-MM-DD HH:MM:SS.';
+                            return;
+                        }
+                        ctrl.review.filterError = '';
+                        ctrl.review.applied = {
+                            field: filter.field,
+                            operator: filter.operator,
+                            value: type === 'date' ? _normaliseLocal(filter.value) : filter.value,
+                        };
+                        if (type === 'date') filter.value = ctrl.review.applied.value;
+                        _refreshReviewTree();
+                    };
+
+                    ctrl.clearReviewFilter = function () {
+                        ctrl.review.applied = null;
+                        _refreshReviewTree();
+                    };
+
+                    ctrl.reviewBreadcrumb = function () {
+                        const applied = ctrl.review.applied;
+                        if (!applied) return '';
+                        const field = _filterField(applied.field);
+                        const operator = FILTER_OPERATORS[field.type].find(function (op) {
+                            return op.value === applied.operator;
+                        });
+                        let value = applied.value;
+                        if (field.type === 'choice') {
+                            const choice = field.choices.find(function (item) {
+                                return item.value === applied.value;
+                            });
+                            value = choice ? choice.label : value;
+                        }
+                        return (
+                            field.label +
+                            ' ' +
+                            operator.symbol +
+                            (applied.operator === 'empty' || applied.operator === 'not_empty' ? '' : ' ' + value)
+                        );
+                    };
+
+                    ctrl.reviewMatchCount = function () {
+                        return ctrl.review.order.length;
+                    };
+
+                    ctrl.openReviewDatePicker = function (event) {
+                        const picker = event.currentTarget.parentNode.querySelector('input[type=datetime-local]');
+                        if (!picker) return;
+                        const value = _normaliseLocal(ctrl.review.filter.value);
+                        picker.value = value ? value.slice(0, 16).replace(' ', 'T') : '';
+                        try {
+                            picker.showPicker();
+                        } catch (e) {
+                            picker.focus();
+                        }
+                    };
+
+                    ctrl.onReviewDatePicked = function (value) {
+                        if (!value) return;
+                        ctrl.review.filter.value = value.replace('T', ' ') + (value.length === 16 ? ':00' : '');
+                    };
+
+                    ctrl.toggleReviewNode = function (item, event) {
+                        if (event) event.stopPropagation();
+                        item.expanded = !item.expanded;
+                        _groupExpanded[item.key] = item.expanded;
+                        _refreshReviewTree();
+                    };
+
+                    function _writeViewed() {
+                        try {
+                            window.sessionStorage.setItem(VIEWED_KEY, JSON.stringify(ctrl.review.viewed));
+                        } catch (e) {}
+                    }
+
+                    ctrl.toggleReviewViewed = function (node, event) {
+                        if (event) event.stopPropagation();
+                        const id = _updateIdOf(node.row);
+                        if (!id) return;
+                        if (ctrl.isReviewViewed(node)) {
+                            delete ctrl.review.viewed[id];
+                        } else {
+                            ctrl.review.viewed[id] = node.row.updatedOn || '';
+                        }
+                        _writeViewed();
+                        _refreshReviewTree();
+                    };
+
+                    function _syncReviewUrl() {
+                        if (!window.history || !window.location || !/^https?:$/.test(window.location.protocol)) return;
+                        const selected = ctrl.review.selected;
+                        const params = {
+                            record_id: reviewSetId,
+                            table: reviewSetTable,
+                            update: selected ? _updateIdOf(selected.row) || undefined : undefined,
+                            view: ctrl.viewMode === 'xml' ? 'xml' : undefined,
+                        };
+                        window.WE_COMPARE_URL = _navUrl(diffPageSysId, 'widget_editor_diff', params);
+                        window.history.replaceState(
+                            window.history.state,
+                            '',
+                            _iframeUrl(diffPageSysId, 'widget_editor_diff', params)
+                        );
+                        try {
+                            if (window.parent !== window) {
+                                window.parent.history.replaceState(
+                                    window.parent.history.state,
+                                    '',
+                                    window.WE_COMPARE_URL
+                                );
+                            }
+                        } catch (error) {}
+                    }
+
+                    function _prefetchReview(node) {
+                        const id = node && _updateIdOf(node.row);
+                        if (!id) return;
+                        const noop = function () {};
+                        _cachedAjax('getReviewComparison', { update_id: id }, function (data) {
+                            if (!data || !data.success) return;
+                            if (data.xml_only) return;
+                            _cachedAjax('getDiffFieldDefs', { table: data.table }, noop);
+                            _cachedAjax(
+                                'getRelatedContext',
+                                _relatedParams(data.table, data.record_id, node.row),
+                                noop
+                            );
+                            if (data.mode !== 'versions') return;
+                            const record = { record_id: data.record_id, table: data.table };
+                            _cachedAjax('getRecordForDiff', record, noop);
+                            _cachedAjax('getVersionsForTable', record, noop);
+                            _cachedAjax('getVersionForTable', { version_id: data.version_1 }, noop);
+                            _cachedAjax('getVersionForTable', { version_id: data.version_2 }, noop);
+                        });
+                    }
+
+                    function _revealReviewNode(node) {
+                        let changed = false;
+                        for (let parent = node.parent; parent; parent = parent.parent) {
+                            _groupExpanded[parent.key] = true;
+                            if (!parent.expanded) {
+                                parent.expanded = true;
+                                changed = true;
+                            }
+                        }
+                        if (changed) _refreshReviewTree();
+                        $timeout(function () {
+                            const element = document.getElementById(
+                                'we-review-node-' + ctrl.review.visible.indexOf(node)
+                            );
+                            if (element && element.scrollIntoView) element.scrollIntoView({ block: 'nearest' });
+                        });
+                    }
+
+                    function _loadReviewRecord(node) {
+                        const row = node.row;
+                        ctrl.review.selected = node;
+                        _revealReviewNode(node);
+                        _resetRecordState();
+                        ctrl.recordName = node.name;
+                        const token = _loadToken;
+                        _cachedAjax('getReviewComparison', { update_id: _updateIdOf(row) }, function (data) {
+                            if (token !== _loadToken) return;
+                            _apply(function () {
+                                if (!data || !data.success) {
+                                    ctrl.loading = false;
+                                    ctrl.errorMsg =
+                                        (data && data.error) || 'Compare+ could not load this customer update.';
+                                    _syncReviewUrl();
+                                    return;
+                                }
+                                _reviewComparison = data;
+                                tableParam = data.table;
+                                recordId = data.record_id;
+                                version1Id = data.mode === 'versions' ? data.version_1 : '';
+                                version2Id = data.mode === 'versions' ? data.version_2 : '';
+                                _currentLeftId = ctrl.leftVersionId = version1Id;
+                                _currentRightId = ctrl.rightVersionId = version2Id || 'current';
+                                ctrl.creditComparison = data.mode === 'payload';
+                                ctrl.reviewDeleted = !!data.deleted;
+                                ctrl.reviewRecordExists = !!data.exists;
+                                ctrl.reviewCreated = !!data.created;
+                                ctrl.isSpWidget = tableParam === 'sp_widget';
+                                ctrl.platformUrl =
+                                    '/nav_to.do?uri=' + encodeURIComponent(tableParam + '.do?sys_id=' + recordId);
+                                _refreshReviewTree();
+                                if (data.xml_only) {
+                                    _showXmlOnly(node, data);
                                 } else {
-                                    _errors.push(data.error || 'Customer Update comparison is unavailable.');
+                                    _loadRecord();
+                                }
+                                _syncReviewUrl();
+                                _loadRelated();
+                                const index = ctrl.review.order.indexOf(node);
+                                _prefetchReview(ctrl.review.order[index + 1]);
+                                _prefetchReview(ctrl.review.order[index - 1]);
+                            });
+                        });
+                    }
+
+                    // Choice lists and other multi-record updates compare only as XML.
+                    function _showXmlOnly(node, data) {
+                        ctrl.reviewXmlOnly = true;
+                        ctrl.tableLabel = node.type;
+                        ctrl.versionsData = [data.right, data.left];
+                        _currentLeftId = ctrl.leftVersionId = data.left.sys_id;
+                        _currentRightId = ctrl.rightVersionId = data.right.sys_id;
+                        if (ctrl.viewMode !== 'xml') {
+                            ctrl.viewMode = 'xml';
+                            _autoXml = true;
+                        }
+                        ctrl.loading = false;
+                        _scheduleXml();
+                    }
+
+                    ctrl.selectReviewNode = function (node) {
+                        if (!node || node.group) return;
+                        if (!node.row) {
+                            window.open(
+                                _navUrl(diffPageSysId, 'widget_editor_diff', { record_id: node.id, table: node.table }),
+                                '_blank'
+                            );
+                            return;
+                        }
+                        if (node === ctrl.review.selected && !ctrl.errorMsg) return;
+                        _loadReviewRecord(node);
+                    };
+
+                    ctrl.canReviewStep = function (delta) {
+                        const order = ctrl.review.order;
+                        const index = order.indexOf(ctrl.review.selected);
+                        return index === -1 ? order.length > 0 : !!order[index + delta];
+                    };
+
+                    ctrl.reviewStep = function (delta) {
+                        const order = ctrl.review.order;
+                        const index = order.indexOf(ctrl.review.selected);
+                        const next = index === -1 ? order[0] : order[index + delta];
+                        if (next) ctrl.selectReviewNode(next);
+                    };
+
+                    ctrl.toggleReviewSidebar = function () {
+                        ctrl.review.collapsed = !ctrl.review.collapsed;
+                    };
+
+                    ctrl.reviewStatusLabel = function (status) {
+                        return (
+                            {
+                                added: 'Added',
+                                changed: 'Changed',
+                                context: 'For context only - not included in update set',
+                                deleted: 'Deleted',
+                            }[status] || ''
+                        );
+                    };
+
+                    function _startDrag(event, onMove) {
+                        event.preventDefault();
+                        const move = function (e) {
+                            _apply(function () {
+                                onMove(e);
+                            });
+                            _scheduleChangedBelowIndicatorUpdate();
+                        };
+                        const stop = function () {
+                            document.removeEventListener('mousemove', move);
+                            document.removeEventListener('mouseup', stop);
+                            document.body.classList.remove('we-dragging');
+                        };
+                        document.body.classList.add('we-dragging');
+                        document.addEventListener('mousemove', move);
+                        document.addEventListener('mouseup', stop);
+                    }
+
+                    function _clampSidebar(width) {
+                        return Math.round(
+                            Math.max(SIDEBAR_MIN, Math.min(width, Math.max(SIDEBAR_MIN, window.innerWidth / 2)))
+                        );
+                    }
+
+                    ctrl.startSidebarResize = function (event) {
+                        const startX = event.clientX;
+                        const startWidth = ctrl.review.width;
+                        _startDrag(event, function (e) {
+                            ctrl.review.width = _clampSidebar(startWidth + e.clientX - startX);
+                        });
+                    };
+
+                    ctrl.onSidebarResizeKey = function (event) {
+                        const step = event.key === 'ArrowLeft' ? -16 : event.key === 'ArrowRight' ? 16 : 0;
+                        if (!step) return;
+                        event.preventDefault();
+                        ctrl.review.width = _clampSidebar(ctrl.review.width + step);
+                    };
+
+                    ctrl.sidebarMaxWidth = function () {
+                        return Math.max(SIDEBAR_MIN, Math.round(window.innerWidth / 2));
+                    };
+
+                    function _initReview() {
+                        _ajax('getReviewSets', { set_id: reviewSetId, set_table: reviewSetTable }, function (data) {
+                            if (!data.success) {
+                                _apply(function () {
+                                    ctrl.loading = false;
+                                    ctrl.review.loading = false;
+                                    ctrl.review.error = data.error || 'The update set could not be loaded.';
+                                });
+                                return;
+                            }
+                            ctrl.review.sets = data.sets;
+                            ctrl.review.setName = data.sets[0].name;
+                            const rows = [];
+                            let failed = '';
+                            let remaining = data.sets.length;
+                            data.sets.forEach(function (set) {
+                                (function loadPage(offset) {
+                                    _ajax(
+                                        'getMemberPage',
+                                        { offset: offset, set_id: set.id, set_table: set.table },
+                                        function (page) {
+                                            let more = false;
+                                            if (page.success) {
+                                                Array.prototype.push.apply(rows, page.rows);
+                                                more = page.hasMore && offset < 5000;
+                                            } else {
+                                                failed = page.error || 'The update set could not be loaded.';
+                                            }
+                                            if (more) loadPage(page.nextOffset);
+                                            else remaining--;
+                                            _showReviewRows(rows, failed, remaining === 0);
+                                        }
+                                    );
+                                })(0);
+                            });
+                        });
+                    }
+
+                    // Groups the user opened or closed, by key; others follow the default for the set's size.
+                    const _groupExpanded = {};
+                    const REVIEW_EXPAND_LIMIT = 10;
+
+                    function _findReviewNode(list, test) {
+                        for (const item of list) {
+                            if (test(item)) return item;
+                            const found = _findReviewNode(item.children, test);
+                            if (found) return found;
+                        }
+                        return null;
+                    }
+
+                    // Shows rows as pages arrive; a linked record opens as soon as its page loads.
+                    function _showReviewRows(rows, failed, complete) {
+                        _apply(function () {
+                            const expandByDefault = rows.length <= REVIEW_EXPAND_LIMIT;
+                            const selectedKey = ctrl.review.selected && ctrl.review.selected.key;
+                            ctrl.review.tree = _buildReviewTree(rows);
+                            (function restore(list) {
+                                list.forEach(function (item) {
+                                    item.expanded = Object.prototype.hasOwnProperty.call(_groupExpanded, item.key)
+                                        ? _groupExpanded[item.key]
+                                        : expandByDefault;
+                                    restore(item.children);
+                                });
+                            })(ctrl.review.tree);
+                            if (selectedKey) {
+                                ctrl.review.selected = _findReviewNode(ctrl.review.tree, function (item) {
+                                    return item.key === selectedKey;
+                                });
+                            }
+                            _refreshReviewTree();
+                            ctrl.review.loading = !complete;
+                            if (failed) ctrl.review.error = failed;
+                            if (selectedKey) return;
+                            const initial = ctrl.review.order.find(function (node) {
+                                return _updateIdOf(node.row) === reviewInitialUpdate;
+                            });
+                            if (initial || (complete && ctrl.review.order[0])) {
+                                document.title =
+                                    'Compare: ' +
+                                    ctrl.review.setName +
+                                    ' (' +
+                                    ctrl.review.setTableLabel +
+                                    ') - ' +
+                                    SITE_TITLE;
+                                _syncHistoryEntry(ctrl.review.setName + ' (' + ctrl.review.setTableLabel + ')');
+                                _loadReviewRecord(initial || ctrl.review.order[0]);
+                            } else if (complete) {
+                                ctrl.loading = false;
+                                ctrl.noRecordSelected = !failed;
+                            }
+                        });
+                    }
+
+                    ctrl.altKeyLabel = /mac|iphone|ipad/i.test(
+                        (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || ''
+                    )
+                        ? 'Option'
+                        : 'Alt';
+
+                    ctrl.reviewSetUrl = function () {
+                        return '/nav_to.do?uri=' + encodeURIComponent(reviewSetTable + '.do?sys_id=' + reviewSetId);
+                    };
+
+                    ctrl.canExportReviewSet = function () {
+                        return reviewSetTable === 'sys_update_set' && !!assistantPageSysId;
+                    };
+
+                    ctrl.exportReviewSet = function () {
+                        ctrl.openMenu = '';
+                        if (!ctrl.canExportReviewSet()) return;
+                        const ids = ctrl.review.sets
+                            .map(function (set) {
+                                return set.id;
+                            })
+                            .join(',');
+                        window.open(
+                            _navUrl(assistantPageSysId, 'widget_editor_assistant', { update_set: ids }),
+                            '_blank'
+                        );
+                    };
+
+                    ctrl.exportRecord = function () {
+                        ctrl.openMenu = '';
+                        ctrl.exportXml();
+                    };
+
+                    const _onReviewKeydown = function (e) {
+                        if (!reviewSetTable || !e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
+                        const target = e.target;
+                        const tag = target && target.tagName;
+                        if (
+                            tag === 'INPUT' ||
+                            tag === 'TEXTAREA' ||
+                            tag === 'SELECT' ||
+                            (target && target.isContentEditable)
+                        ) {
+                            return;
+                        }
+                        e.preventDefault();
+                        $scope.$apply(function () {
+                            ctrl.reviewStep(e.key === 'ArrowUp' ? -1 : 1);
+                        });
+                    };
+                    window.addEventListener('keydown', _onReviewKeydown);
+                    $scope.$on('$destroy', function () {
+                        window.removeEventListener('keydown', _onReviewKeydown);
+                    });
+
+                    //////// Related records ///////////////////////////////////////////////////
+
+                    function _relatedParams(table, id, row) {
+                        const params = { record_id: id, table: table };
+                        if (reviewSetTable) {
+                            params.set_id = (row && row.sourceSet && row.sourceSet.id) || reviewSetId;
+                            params.set_table = reviewSetTable;
+                        }
+                        return params;
+                    }
+
+                    function _loadRelated() {
+                        if (isEmbedded || !recordId || creditUpdateId) return;
+                        const token = _loadToken;
+                        const selected = ctrl.review.selected;
+                        ctrl.related.loading = true;
+                        _cachedAjax(
+                            'getRelatedContext',
+                            _relatedParams(tableParam, recordId, selected && selected.row),
+                            function (data) {
+                                if (token !== _loadToken) return;
+                                _apply(function () {
+                                    ctrl.related.loading = false;
+                                    ctrl.related.groups = data.success ? data.groups : [];
+                                    $timeout(_scheduleChangedBelowIndicatorUpdate, 0, false);
+                                    ctrl.related.total = ctrl.related.groups.reduce(function (total, group) {
+                                        return total + group.rows.length;
+                                    }, 0);
+                                });
+                            }
+                        );
+                    }
+
+                    ctrl.relatedSummary = function () {
+                        return ctrl.related.groups
+                            .map(function (group) {
+                                return (
+                                    group.label +
+                                    ': ' +
+                                    (group.rows
+                                        .map(function (row) {
+                                            return row.name;
+                                        })
+                                        .join(', ') || '0')
+                                );
+                            })
+                            .join(' · ');
+                    };
+
+                    ctrl.relatedStatusLabel = function (status) {
+                        return (
+                            {
+                                added: 'Added in this update set',
+                                changed: 'Changed in this update set',
+                                deleted: 'Removed in this update set',
+                            }[status] || ''
+                        );
+                    };
+
+                    ctrl.toggleRelatedGroup = function (group, event) {
+                        if (event) event.stopPropagation();
+                        ctrl.related.collapsed[group.table] = !ctrl.related.collapsed[group.table];
+                        $timeout(_scheduleChangedBelowIndicatorUpdate, 0, false);
+                    };
+
+                    ctrl.toggleRelated = function () {
+                        ctrl.related.expanded = !ctrl.related.expanded;
+                        $timeout(_scheduleChangedBelowIndicatorUpdate, 0, false);
+                    };
+
+                    ctrl.relatedMaxHeight = function () {
+                        return Math.max(40, Math.round(window.innerHeight * 0.6));
+                    };
+
+                    ctrl.startRelatedResize = function (event) {
+                        const startY = event.clientY;
+                        const startHeight = ctrl.related.height;
+                        const panel = document.getElementById('we-related-panel');
+                        const natural = panel ? panel.scrollHeight : ctrl.relatedMaxHeight();
+                        _startDrag(event, function (e) {
+                            ctrl.related.height = Math.round(
+                                Math.max(
+                                    40,
+                                    Math.min(startHeight + startY - e.clientY, natural, ctrl.relatedMaxHeight())
+                                )
+                            );
+                        });
+                    };
+
+                    ctrl.onRelatedResizeKey = function (event) {
+                        const step = event.key === 'ArrowUp' ? 16 : event.key === 'ArrowDown' ? -16 : 0;
+                        if (!step) return;
+                        event.preventDefault();
+                        const panel = document.getElementById('we-related-panel');
+                        const natural = panel ? panel.scrollHeight : ctrl.relatedMaxHeight();
+                        ctrl.related.height = Math.max(
+                            40,
+                            Math.min(ctrl.related.height + step, natural, ctrl.relatedMaxHeight())
+                        );
+                    };
+
+                    //////// XML view //////////////////////////////////////////////////////////
+
+                    let _xmlEditor = null;
+                    let _xmlRefs = {};
+                    let _xmlKey = '';
+                    let _xmlLanguage = '';
+                    let _xmlRevealPending = false;
+                    let _xmlText = { left: '', right: '' };
+
+                    let _autoXml = false;
+
+                    function _autoViewMode() {
+                        const fieldless = !(ctrl.rawFields || []).length && !(ctrl.extraFields || []).length;
+                        if (fieldless && ctrl.viewMode === 'fields') {
+                            ctrl.viewMode = 'xml';
+                            _autoXml = true;
+                            _syncReviewUrl();
+                        } else if (!fieldless && _autoXml && ctrl.viewMode === 'xml') {
+                            ctrl.viewMode = 'fields';
+                            _autoXml = false;
+                            _syncReviewUrl();
+                        }
+                    }
+
+                    ctrl.setViewMode = function (mode) {
+                        _autoXml = false;
+                        if (ctrl.viewMode === mode) return;
+                        ctrl.collapseAnyExpanded();
+                        ctrl.viewMode = mode;
+                        if (mode === 'xml') _scheduleXml();
+                        _syncMergeUrl();
+                    };
+
+                    function _xmlDescriptor(side) {
+                        if (_isPayloadReview())
+                            return (_reviewComparison.xml && _reviewComparison.xml[side]) || { kind: 'none' };
+                        const id = side === 'left' ? ctrl.leftVersionId : ctrl.rightVersionId;
+                        if (id === 'current' || id === 'current_saved') {
+                            const resolved = _resolveVersionId('current');
+                            return resolved && resolved !== 'current'
+                                ? { id: resolved, kind: 'version' }
+                                : { kind: 'record' };
+                        }
+                        return id ? { id: id, kind: 'version' } : { kind: 'none' };
+                    }
+
+                    function _scheduleXml() {
+                        if ((!recordId && !ctrl.reviewXmlOnly) || ctrl.loading || creditUpdateId) return;
+                        const left = _xmlDescriptor('left');
+                        const right = _xmlDescriptor('right');
+                        const params = {
+                            left_id: left.id || '',
+                            left_kind: left.kind,
+                            record_id: recordId,
+                            right_id: right.id || '',
+                            right_kind: right.kind,
+                            table: tableParam,
+                        };
+                        const key = JSON.stringify(params);
+                        if (key === _xmlKey) return;
+                        _xmlKey = key;
+                        const token = _loadToken;
+                        ctrl.xml.loading = true;
+                        ctrl.xml.error = '';
+                        _cachedAjax('getReviewXml', params, function (data) {
+                            if (token !== _loadToken || key !== _xmlKey) return;
+                            _apply(function () {
+                                ctrl.xml.loading = false;
+                                if (!data.success) {
+                                    ctrl.xml.error = data.error || 'The XML could not be loaded.';
+                                    _xmlKey = '';
+                                    return;
+                                }
+                                _xmlRefs = data.refs || {};
+                                _xmlText = { left: _formatXml(data.left), right: _formatXml(data.right) };
+                                $timeout(_renderXml);
+                            });
+                        });
+                    }
+
+                    // Built in pieces so the page's own CDATA wrapper is not closed early.
+                    const CDATA_START = '<![' + 'CDATA[';
+                    const CDATA_END = ']' + ']>';
+
+                    function _formatXml(xml) {
+                        if (!xml) return '';
+                        let doc;
+                        try {
+                            doc = new DOMParser().parseFromString(xml, 'application/xml');
+                        } catch (e) {
+                            return xml;
+                        }
+                        if (!doc || !doc.documentElement || doc.getElementsByTagName('parsererror').length) return xml;
+                        const lines = ['<?xml version="1.0" encoding="UTF-8"?>'];
+                        const escapeText = function (text) {
+                            return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+                        };
+                        const attributes = function (element) {
+                            return Array.prototype.map
+                                .call(element.attributes, function (attribute) {
+                                    return (
+                                        ' ' +
+                                        attribute.name +
+                                        '="' +
+                                        escapeText(attribute.value).replace(/"/g, '&quot;') +
+                                        '"'
+                                    );
+                                })
+                                .join('');
+                        };
+                        const text = function (value) {
+                            return /[<&\n]/.test(value) && value.indexOf(CDATA_END) === -1
+                                ? CDATA_START + value + CDATA_END
+                                : escapeText(value);
+                        };
+                        (function walk(element, depth) {
+                            const pad = '    '.repeat(depth);
+                            const open = pad + '<' + element.nodeName + attributes(element);
+                            const children = Array.prototype.filter.call(element.childNodes, function (child) {
+                                return child.nodeType === 1;
+                            });
+                            if (!children.length) {
+                                const value = element.textContent || '';
+                                lines.push(
+                                    value ? open + '>' + text(value) + '</' + element.nodeName + '>' : open + '/>'
+                                );
+                                return;
+                            }
+                            lines.push(open + '>');
+                            children.forEach(function (child) {
+                                walk(child, depth + 1);
+                            });
+                            lines.push(pad + '</' + element.nodeName + '>');
+                        })(doc.documentElement, 0);
+                        return lines.join('\n');
+                    }
+
+                    function _escapeMarkdown(value) {
+                        return String(value).replace(/([\\`*_{}\[\]()#+\-.!|<>])/g, '\\$1');
+                    }
+
+                    function _xmlIdAt(line, column) {
+                        const pattern = /\b[0-9a-f]{32}\b/g;
+                        let match;
+                        while ((match = pattern.exec(line))) {
+                            if (column >= match.index + 1 && column <= match.index + 33) return match;
+                        }
+                        return null;
+                    }
+
+                    function _ensureXmlLanguage() {
+                        if (_xmlLanguage) return _xmlLanguage;
+                        _xmlLanguage = monaco.languages.getLanguages().some(function (language) {
+                            return language.id === 'xml';
+                        })
+                            ? 'xml'
+                            : 'html';
+                        monaco.languages.registerLinkProvider(_xmlLanguage, {
+                            provideLinks: function (model) {
+                                const links = [];
+                                model.getLinesContent().forEach(function (line, index) {
+                                    const pattern = /\b[0-9a-f]{32}\b/g;
+                                    let match;
+                                    while ((match = pattern.exec(line))) {
+                                        const ref = _xmlRefs[match[0]];
+                                        if (!ref || !ref.exists) continue;
+                                        links.push({
+                                            range: new monaco.Range(
+                                                index + 1,
+                                                match.index + 1,
+                                                index + 1,
+                                                match.index + 33
+                                            ),
+                                            tooltip: 'Open ' + (ref.display || ref.table_label),
+                                            url:
+                                                window.location.origin +
+                                                '/nav_to.do?uri=' +
+                                                encodeURIComponent(ref.table + '.do?sys_id=' + match[0]),
+                                        });
+                                    }
+                                });
+                                return { links: links };
+                            },
+                        });
+                        monaco.languages.registerHoverProvider(_xmlLanguage, {
+                            provideHover: function (model, position) {
+                                const match = _xmlIdAt(model.getLineContent(position.lineNumber), position.column);
+                                const ref = match && _xmlRefs[match[0]];
+                                if (!ref) return null;
+                                return {
+                                    contents: [
+                                        {
+                                            value:
+                                                '**' +
+                                                _escapeMarkdown(ref.field) +
+                                                '** · ' +
+                                                _escapeMarkdown(ref.table),
+                                        },
+                                        {
+                                            value: ref.exists
+                                                ? _escapeMarkdown(ref.display || '(empty display value)')
+                                                : 'Not on this instance',
+                                        },
+                                    ],
+                                    range: new monaco.Range(
+                                        position.lineNumber,
+                                        match.index + 1,
+                                        position.lineNumber,
+                                        match.index + 33
+                                    ),
+                                };
+                            },
+                        });
+                        return _xmlLanguage;
+                    }
+
+                    function _renderXml() {
+                        const container = document.getElementById('we-xml-editor');
+                        if (!window.monaco || !container) return;
+                        _ensureMonacoWorker();
+                        const language = _ensureXmlLanguage();
+                        if (!_xmlEditor) {
+                            _xmlEditor = monaco.editor.createDiffEditor(container, {
+                                automaticLayout: true,
+                                hideUnchangedRegions: { contextLineCount: 3, enabled: true, minimumLineCount: 4 },
+                                minimap: { enabled: false },
+                                readOnly: true,
+                                scrollBeyondLastLine: false,
+                                wordWrap: ctrl.xml.wrap ? 'on' : 'off',
+                            });
+                            _xmlEditor.onDidUpdateDiff(function () {
+                                if (!_xmlRevealPending) return;
+                                _xmlRevealPending = false;
+                                const changes = _xmlEditor.getLineChanges() || [];
+                                const identical = !changes.length && !!(_xmlText.left || _xmlText.right);
+                                _apply(function () {
+                                    ctrl.xml.identical = identical;
+                                });
+                                _xmlEditor.updateOptions({ renderOverviewRuler: !identical });
+                                if (changes.length) {
+                                    const first = changes[0];
+                                    _xmlEditor
+                                        .getModifiedEditor()
+                                        .revealLineNearTop(
+                                            first.modifiedStartLineNumber || first.originalStartLineNumber || 1
+                                        );
+                                }
+                            });
+                        }
+                        _xmlRevealPending = true;
+                        const previous = _xmlEditor.getModel();
+                        _xmlEditor.setModel({
+                            modified: monaco.editor.createModel(_xmlText.right, language),
+                            original: monaco.editor.createModel(_xmlText.left, language),
+                        });
+                        if (previous) {
+                            previous.original.dispose();
+                            previous.modified.dispose();
+                        }
+                    }
+
+                    ctrl.toggleXmlWrap = function () {
+                        ctrl.xml.wrap = !ctrl.xml.wrap;
+                        if (_xmlEditor) _xmlEditor.updateOptions({ wordWrap: ctrl.xml.wrap ? 'on' : 'off' });
+                    };
+
+                    ctrl.copyXml = function () {
+                        const value = _xmlText.right || _xmlText.left;
+                        if (!value || !navigator.clipboard) return;
+                        navigator.clipboard.writeText(value).then(function () {
+                            _apply(function () {
+                                ctrl.xml.copied = true;
+                            });
+                            $timeout(function () {
+                                ctrl.xml.copied = false;
+                            }, 2000);
+                        });
+                    };
+
+                    function _loadRecord() {
+                        _loadToken++;
+                        if (!recordId && !daToken) {
+                            ctrl.noRecordSelected = true;
+                            _pending++;
+                            _loadAjax('getDiffFieldDefs', { table: tableParam }, function (data) {
+                                if (data.success) {
+                                    _apply(function () {
+                                        ctrl.tableLabel = data.table_label || '';
+                                    });
+                                } else if (data.error === 'Table does not track versions') {
+                                    _apply(function () {
+                                        ctrl.tableNoVersions = true;
+                                        ctrl.tableLabel = data.table_label || '';
+                                    });
+                                } else {
+                                    _errors.push(data.error || 'Field definitions load failed');
                                 }
                                 _onLoaded();
                             });
                         } else {
-                            // Load current record state
-                            var _openerSnap = null;
-                            if (daToken) {
-                                try {
-                                    var _lsVal = localStorage.getItem('_weDiffSnap_' + daToken);
-                                    if (_lsVal) {
-                                        _openerSnap = JSON.parse(_lsVal);
-                                        localStorage.removeItem('_weDiffSnap_' + daToken);
+                            _pending++;
+                            _loadAjax('getDiffFieldDefs', { table: tableParam }, function (data) {
+                                if (data.success && data.fields && data.fields.length > 0) {
+                                    _fieldDefs = data.fields;
+                                    _extraFieldDefs = data.extra_fields || [];
+                                    // Partition into simple fields and script/code fields, keeping overall order
+                                    var simple = [];
+                                    var code = [];
+                                    var fields = [];
+                                    for (var i = 0; i < data.fields.length; i++) {
+                                        var fd = data.fields[i];
+                                        if (fd.renderAs === 'code' || fd.type === 'html' || fd.type === 'html_script') {
+                                            var scriptObj = {
+                                                isScript: true,
+                                                isExtra: false,
+                                                key: fd.key,
+                                                label: fd.label,
+                                                language:
+                                                    fd.language ||
+                                                    (fd.type === 'html' || fd.type === 'html_script'
+                                                        ? 'html'
+                                                        : 'plaintext'),
+                                                reference: fd.reference,
+                                                changed: false,
+                                                counts: null,
+                                                scriptIndex: code.length,
+                                            };
+                                            code.push(scriptObj);
+                                            fields.push(scriptObj);
+                                        } else {
+                                            var simpleObj = Object.assign({}, fd);
+                                            simpleObj.isScript = false;
+                                            simpleObj.isExtra = false;
+                                            simple.push(simpleObj);
+                                            fields.push(simpleObj);
+                                        }
                                     }
-                                } catch (e) {}
-                            }
+                                    _apply(function () {
+                                        ctrl.simpleFields = simple;
+                                        ctrl.scriptFields = code;
+                                        ctrl.rawFields = fields;
+                                        ctrl.fields = fields.slice();
+                                        _sortFields();
+                                        ctrl.tableLabel = data.table_label || '';
+                                    });
+                                } else if (data.error === 'Table does not track versions') {
+                                    _tableHasNoTracking = true;
+                                    _apply(function () {
+                                        ctrl.tableLabel = data.table_label || '';
+                                    });
+                                } else {
+                                    _errors.push(data.error || 'Field definitions load failed');
+                                }
+                                _onLoaded();
+                            });
 
-                            if (_openerSnap) {
-                                var isNewSnapshot = !!_openerSnap._newRecord && !recordId;
-                                delete _openerSnap._newRecord;
-                                _recordData = {
-                                    sys_id: recordId,
-                                    name: _openerSnap.name || _openerSnap.id || '',
-                                    sys_updated_on: _openerSnap.sys_updated_on || '',
-                                    sys_updated_by: _openerSnap.sys_updated_by || '',
-                                    canWrite: false,
-                                    sys_policy: '',
-                                    sys_policy_display: '',
-                                    update_set_sys_id: '',
-                                    update_set_name: '',
-                                    values: _openerSnap,
-                                };
-                                ctrl.currentIsUnsaved = !!_openerSnap._unsaved;
-                                if (isNewSnapshot) {
-                                    _savedRecordData = {
-                                        values: {},
+                            if (creditUpdateId) {
+                                _pending++;
+                                _loadAjax('getCreditComparison', { sysparm_update: creditUpdateId }, function (data) {
+                                    if (data.success && data.table === tableParam && data.record === recordId) {
+                                        _leftVersionData = data.left;
+                                        _rightVersionData = data.right;
+                                        _currentLeftId = ctrl.leftVersionId = data.left.sys_id;
+                                        _currentRightId = ctrl.rightVersionId = data.right.sys_id;
+                                        _versionCache[data.left.sys_id] = data.left;
+                                        _versionCache[data.right.sys_id] = data.right;
+                                        _allVersionsData = [data.right, data.left];
+                                        _recordData = {
+                                            sys_id: recordId,
+                                            name: data.recordName,
+                                            canWrite: false,
+                                            values: data.right.fields,
+                                        };
+                                    } else {
+                                        _errors.push(data.error || 'Customer Update comparison is unavailable.');
+                                    }
+                                    _onLoaded();
+                                });
+                            } else if (_isPayloadReview()) {
+                                _applyReviewPayload();
+                            } else {
+                                // Load current record state
+                                var _openerSnap = null;
+                                if (daToken) {
+                                    try {
+                                        var _lsVal = localStorage.getItem('_weDiffSnap_' + daToken);
+                                        if (_lsVal) {
+                                            _openerSnap = JSON.parse(_lsVal);
+                                            localStorage.removeItem('_weDiffSnap_' + daToken);
+                                        }
+                                    } catch (e) {}
+                                }
+
+                                if (_openerSnap) {
+                                    var isNewSnapshot = !!_openerSnap._newRecord && !recordId;
+                                    delete _openerSnap._newRecord;
+                                    _recordData = {
+                                        sys_id: recordId,
+                                        name: _openerSnap.name || _openerSnap.id || '',
+                                        sys_updated_on: _openerSnap.sys_updated_on || '',
+                                        sys_updated_by: _openerSnap.sys_updated_by || '',
                                         canWrite: false,
+                                        sys_policy: '',
+                                        sys_policy_display: '',
+                                        update_set_sys_id: '',
+                                        update_set_name: '',
+                                        values: _openerSnap,
                                     };
-                                } else if (_openerSnap._unsaved) {
+                                    ctrl.currentIsUnsaved = !!_openerSnap._unsaved;
+                                    if (isNewSnapshot) {
+                                        _savedRecordData = {
+                                            values: {},
+                                            canWrite: false,
+                                        };
+                                    } else if (_openerSnap._unsaved) {
+                                        _pending++;
+                                        _loadAjax(
+                                            'getRecordForDiff',
+                                            { table: tableParam, record_id: recordId },
+                                            function (data) {
+                                                if (data.success && data.record) {
+                                                    _savedRecordData = data.record;
+                                                }
+                                                _onLoaded();
+                                            }
+                                        );
+                                    }
+                                } else {
                                     _pending++;
-                                    _ajax(
+                                    _loadAjax(
                                         'getRecordForDiff',
                                         { table: tableParam, record_id: recordId },
                                         function (data) {
                                             if (data.success && data.record) {
-                                                _savedRecordData = data.record;
+                                                _recordData = data.record;
                                             }
                                             _onLoaded();
                                         }
                                     );
                                 }
-                            } else {
-                                _pending++;
-                                _ajax('getRecordForDiff', { table: tableParam, record_id: recordId }, function (data) {
-                                    if (data.success && data.record) {
-                                        _recordData = data.record;
-                                    }
-                                    _onLoaded();
-                                });
-                            }
 
-                            _pending++;
-                            _ajax('getVersionsForTable', { table: tableParam, record_id: recordId }, function (data) {
-                                if (data.success && data.versions) {
-                                    _allVersionsData = data.versions;
-                                }
-                                if (!version1Id) {
-                                    if (_openerSnap && _openerSnap._unsaved) {
-                                        _leftIsCurrentSaved = true;
-                                        _currentLeftId = 'current_saved';
-                                        ctrl.leftVersionId = 'current_saved';
-                                    } else if (_allVersionsData.length > 0) {
-                                        var autoIdx = _allVersionsData.length > 1 ? 1 : 0;
-                                        var autoId = _allVersionsData[autoIdx].sys_id;
-                                        _currentLeftId = autoId;
-                                        ctrl.leftVersionId = autoId;
+                                _pending++;
+                                _loadAjax(
+                                    'getVersionsForTable',
+                                    { table: tableParam, record_id: recordId },
+                                    function (data) {
+                                        if (data.success && data.versions) {
+                                            _allVersionsData = data.versions;
+                                        }
+                                        if (!version1Id) {
+                                            if (_openerSnap && _openerSnap._unsaved) {
+                                                _leftIsCurrentSaved = true;
+                                                _currentLeftId = 'current_saved';
+                                                ctrl.leftVersionId = 'current_saved';
+                                            } else if (_allVersionsData.length > 0) {
+                                                var autoIdx = _allVersionsData.length > 1 ? 1 : 0;
+                                                var autoId = _allVersionsData[autoIdx].sys_id;
+                                                _currentLeftId = autoId;
+                                                ctrl.leftVersionId = autoId;
+                                                _pending++;
+                                                _loadAjax('getVersionForTable', { version_id: autoId }, function (vd) {
+                                                    if (vd.success) {
+                                                        _leftVersionData = vd;
+                                                        _versionCache[autoId] = vd;
+                                                    } else {
+                                                        _errors.push(
+                                                            'Version load failed: ' + (vd.error || 'no detail')
+                                                        );
+                                                    }
+                                                    _onLoaded();
+                                                });
+                                            }
+                                        }
+                                        _onLoaded();
+                                    }
+                                );
+
+                                // Load explicit version_1
+                                if (version1Id) {
+                                    _pending++;
+                                    _loadAjax('getVersionForTable', { version_id: version1Id }, function (data) {
+                                        if (data.success) {
+                                            _leftVersionData = data;
+                                            _versionCache[version1Id] = data;
+                                        } else {
+                                            _errors.push('Version 1 load failed: ' + (data.error || 'no detail'));
+                                        }
+                                        _onLoaded();
+                                    });
+
+                                    // Load explicit version_2
+                                    if (version2Id) {
                                         _pending++;
-                                        _ajax('getVersionForTable', { version_id: autoId }, function (vd) {
-                                            if (vd.success) {
-                                                _leftVersionData = vd;
-                                                _versionCache[autoId] = vd;
-                                            } else {
-                                                _errors.push('Version load failed: ' + (vd.error || 'no detail'));
+                                        _loadAjax('getVersionForTable', { version_id: version2Id }, function (data) {
+                                            if (data.success) {
+                                                _rightVersionData = data;
+                                                _versionCache[version2Id] = data;
                                             }
                                             _onLoaded();
                                         });
                                     }
                                 }
-                                _onLoaded();
-                            });
-
-                            // Load explicit version_1
-                            if (version1Id) {
-                                _pending++;
-                                _ajax('getVersionForTable', { version_id: version1Id }, function (data) {
-                                    if (data.success) {
-                                        _leftVersionData = data;
-                                        _versionCache[version1Id] = data;
-                                    } else {
-                                        _errors.push('Version 1 load failed: ' + (data.error || 'no detail'));
-                                    }
-                                    _onLoaded();
-                                });
-
-                                // Load explicit version_2
-                                if (version2Id) {
-                                    _pending++;
-                                    _ajax('getVersionForTable', { version_id: version2Id }, function (data) {
-                                        if (data.success) {
-                                            _rightVersionData = data;
-                                            _versionCache[version2Id] = data;
-                                        }
-                                        _onLoaded();
-                                    });
-                                }
                             }
                         }
+                    }
+
+                    if (reviewSetTable) {
+                        _initReview();
+                    } else {
+                        _loadRecord();
+                        _loadRelated();
                     }
 
                     //////// Exposed methods /////////////////////////////////////////////////
@@ -2444,6 +3924,7 @@
                     };
 
                     ctrl.versionOptionLabel = function (v) {
+                        if (!v.sys_created_on && !v.sys_created_by) return v.update_set_name || 'Version';
                         var label = _formatDate(v.sys_created_on);
                         if (v.sys_created_by) {
                             label += ' \u00b7 ' + v.sys_created_by;
@@ -2474,6 +3955,9 @@
                         if (!v) {
                             return 'Select version';
                         }
+                        if (!v.sys_created_on) {
+                            return v.update_set_name || 'Version';
+                        }
                         var label = _formatDate(v.sys_created_on);
                         if (v.update_set_name) {
                             label += ' (' + v.update_set_name + ')';
@@ -2496,7 +3980,7 @@
                     };
 
                     ctrl.toggleVersionCol = function (side) {
-                        if (creditUpdateId || ctrl.merge || ctrl.hasMergeChanges()) return;
+                        if (creditUpdateId || _isPayloadReview() || ctrl.merge || ctrl.hasMergeChanges()) return;
                         ctrl.openVersionCol = ctrl.openVersionCol === side ? null : side;
                     };
 
@@ -2532,9 +4016,10 @@
                     };
 
                     $document[0].addEventListener('click', function () {
-                        if (ctrl.openVersionCol !== null) {
+                        if (ctrl.openVersionCol !== null || ctrl.openMenu) {
                             $scope.$apply(function () {
                                 ctrl.openVersionCol = null;
+                                ctrl.openMenu = '';
                             });
                         }
                     });
@@ -3259,9 +4744,12 @@
                                     return;
                                 }
 
+                                const pickerTable = reviewSetTable || tableParam;
+                                const pickerRecord = reviewSetId || recordId;
+                                const nameExpression = reviewSetTable ? 'ctrl.review.setName' : 'ctrl.recordName';
                                 var input = document.createElement('input');
                                 input.type = 'hidden';
-                                input.value = recordId;
+                                input.value = pickerRecord;
                                 el[0].appendChild(input);
                                 var $input = $jq(input);
 
@@ -3277,7 +4765,7 @@
                                             _ajax(
                                                 'getRecordsForTable',
                                                 {
-                                                    table: tableParam,
+                                                    table: pickerTable,
                                                     search: query.term || '',
                                                     page: query.page || 1,
                                                 },
@@ -3300,9 +4788,9 @@
                                         }, 250);
                                     },
                                     initSelection: function (element, callback) {
-                                        var name = scope.ctrl && scope.ctrl.recordName;
+                                        var name = scope.$eval(nameExpression);
                                         callback({
-                                            id: recordId,
+                                            id: pickerRecord,
                                             text: name || '',
                                         });
                                     },
@@ -3310,21 +4798,21 @@
 
                                 $input.on('change', function (e) {
                                     var newId = (e.added && e.added.id) || e.val || $input.select2('val');
-                                    if (!newId || newId === recordId) {
+                                    if (!newId || newId === pickerRecord) {
                                         return;
                                     }
                                     window.top.location.href = _navUrl(diffPageSysId, 'widget_editor_diff', {
-                                        table: tableParam,
+                                        table: pickerTable,
                                         record_id: newId,
                                     });
                                 });
 
-                                var unwatch = scope.$watch('ctrl.recordName', function (name) {
+                                var unwatch = scope.$watch(nameExpression, function (name) {
                                     if (!name) {
                                         return;
                                     }
                                     $input.select2('data', {
-                                        id: recordId,
+                                        id: pickerRecord,
                                         text: name,
                                     });
                                     unwatch();
@@ -3348,9 +4836,13 @@
                                     return;
                                 }
 
+                                const pickerTable = reviewSetTable || tableParam;
+                                const labelExpression = reviewSetTable
+                                    ? 'ctrl.review.setTableLabel'
+                                    : 'ctrl.tableLabel';
                                 var input = document.createElement('input');
                                 input.type = 'hidden';
-                                input.value = tableParam;
+                                input.value = pickerTable;
                                 el[0].appendChild(input);
                                 var $input = $jq(input);
 
@@ -3402,17 +4894,17 @@
                                         }, 250);
                                     },
                                     initSelection: function (element, callback) {
-                                        var label = scope.ctrl && scope.ctrl.tableLabel;
+                                        var label = scope.$eval(labelExpression);
                                         callback({
-                                            id: tableParam,
-                                            text: label || tableParam,
+                                            id: pickerTable,
+                                            text: label || pickerTable,
                                         });
                                     },
                                 });
 
                                 $input.on('change', function (e) {
                                     var newTable = (e.added && e.added.id) || e.val || $input.select2('val');
-                                    if (!newTable || newTable === tableParam) {
+                                    if (!newTable || newTable === pickerTable) {
                                         return;
                                     }
                                     window.top.location.href = _navUrl(diffPageSysId, 'widget_editor_diff', {
@@ -3420,12 +4912,12 @@
                                     });
                                 });
 
-                                var unwatch = scope.$watch('ctrl.tableLabel', function (label) {
+                                var unwatch = scope.$watch(labelExpression, function (label) {
                                     if (!label) {
                                         return;
                                     }
                                     $input.select2('data', {
-                                        id: tableParam,
+                                        id: pickerTable,
                                         text: label,
                                     });
                                     unwatch();

@@ -28,18 +28,21 @@ test('Compare+ pins an unconditional Updated by row ahead of sorted fields', () 
     }
     assert.ok(html.indexOf(row) < html.indexOf('ng-repeat="f in ctrl.fields"'));
 
-    for (const showChangedFieldsFirst of [false, true]) {
+    for (const sortMode of ['default', 'changed_first', 'changed_only']) {
         const ctrl = {
-            showChangedFieldsFirst,
+            sortMode,
             rawFields: [{ key: 'sys_created_by' }, { key: 'sys_updated_by' }, { key: 'script', isScript: true, changed: true }],
             extraFields: [{ key: 'description', isExtra: true }],
             isChanged: () => false,
         };
-        const context = { ctrl, _scheduleChangedBelowIndicatorUpdate() {} };
-        vm.runInNewContext(script.slice(script.indexOf('function _sortFields()'), script.indexOf('ctrl.toggleShowChangedFieldsFirst =')), context);
+        const context = { ctrl, isEmbedded: false, _scheduleChangedBelowIndicatorUpdate() {} };
+        vm.runInNewContext(script.slice(script.indexOf('function _sortFields()'), script.indexOf('ctrl.sortOptions =')), context);
         context._sortFields();
-        assert.deepEqual(Array.from(ctrl.fields, field => field.key), showChangedFieldsFirst
-            ? ['script', 'description', 'sys_created_by'] : ['sys_created_by', 'script', 'description']);
+        assert.deepEqual(Array.from(ctrl.fields, field => field.key), {
+            changed_first: ['script', 'description', 'sys_created_by'],
+            changed_only: ['script', 'description'],
+            default: ['sys_created_by', 'script', 'description'],
+        }[sortMode]);
     }
 });
 
