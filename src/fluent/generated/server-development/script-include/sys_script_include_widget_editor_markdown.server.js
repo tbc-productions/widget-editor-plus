@@ -4,6 +4,10 @@ WidgetEditorMarkdownAjax.prototype = Object.extendsObject(AbstractAjaxProcessor,
     GROUPS_PREFIX: 'monaco.plus.update_sets.markdown_groups.',
     DISPLAY_PROPERTY: 'monaco.plus.update_sets.markdown_display',
     PAGE_SIZE: 100,
+    // Used when a table has no configured display; the ACL is already the parent row.
+    DEFAULT_DISPLAY: {
+        sys_security_acl_role: { display_value: 'sys_user_role' },
+    },
     _suitePreferenceNames: function () {
         return [
             'monaco_plus.user_prefs',
@@ -795,9 +799,9 @@ WidgetEditorMarkdownAjax.prototype = Object.extendsObject(AbstractAjaxProcessor,
                 this._displayConfigCache = {};
             }
         }
-        return Object.prototype.hasOwnProperty.call(this._displayConfigCache, table)
-            ? this._displayConfigCache[table]
-            : null;
+        if (Object.prototype.hasOwnProperty.call(this._displayConfigCache, table))
+            return this._displayConfigCache[table];
+        return Object.prototype.hasOwnProperty.call(this.DEFAULT_DISPLAY, table) ? this.DEFAULT_DISPLAY[table] : null;
     },
     _saveDisplayConfigs: function (value) {
         try {

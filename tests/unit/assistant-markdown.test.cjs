@@ -71,6 +71,19 @@ test('forced customer update resolves target from validated name suffix', () => 
     assert.equal(api._target({ getValue: key => key === 'payload' ? payload : '' }).table, 'catalog_ui_policy');
 });
 
+test('access roles default to the role name, and a configured display still wins', () => {
+    const { api } = server();
+    api._displayConfigs = () => ({});
+    api._fieldPath = (table, path) => table === 'sys_security_acl_role' && path === 'sys_user_role' ? [{ field: 'sys_user_role' }] : null;
+    const record = { getElement: () => ({ canRead: () => true }), getValue: () => '', getDisplayValue: field => field === 'sys_user_role' ? 'snc_internal' : 'sys_user.snc_internal' };
+    assert.equal(api._name(record, 'sys_security_acl_role', 'a'.repeat(32), '', ''), 'snc_internal');
+    const payload = '<sys_user_role display_value="snc_internal" name="snc_internal">' + 'b'.repeat(32) + '</sys_user_role>';
+    assert.equal(api._name(null, 'sys_security_acl_role', 'a'.repeat(32), payload, ''), 'snc_internal');
+    assert.equal(api._displayConfig('sys_security_acl'), null);
+    api._displayConfigCache = { sys_security_acl_role: { display_value: 'sys_name' } };
+    assert.deepEqual({ ...api._displayConfig('sys_security_acl_role') }, { display_value: 'sys_name' });
+});
+
 test('reference-valued record display field uses referenced record name', () => {
     const refId = 'b'.repeat(32);
     const { api } = server({
