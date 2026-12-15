@@ -1727,6 +1727,15 @@
                     //////// Expand / collapse //////////////////////////////////////////////
 
                     function _headerHeight() {
+                        if (ctrl.review && ctrl.review.active) {
+                            // The header has display: contents here; the version row sticks below the header row.
+                            var headerRow = document.querySelector('.dc-header-row');
+                            var versionRow = document.querySelector('.dc-version-row');
+                            if (!headerRow || !versionRow) {
+                                return 0;
+                            }
+                            return Math.ceil(headerRow.getBoundingClientRect().bottom + versionRow.offsetHeight);
+                        }
                         var h = document.querySelector('.dc-header');
                         if (!h) {
                             return 0;
@@ -2535,6 +2544,20 @@
                         width: 320,
                     };
 
+                    // The sidebar is fixed-position, so the grid column and expanded editors follow its width.
+                    function _syncReviewLeft() {
+                        const content = document.getElementById('diff-content');
+                        if (!content) return;
+                        const left = !ctrl.review.active
+                            ? '0px'
+                            : ctrl.review.collapsed
+                              ? 'calc(1.5rem + 33px)'
+                              : ctrl.review.width + 'px';
+                        content.style.setProperty('--we-review-left', left);
+                        $timeout(_alignVersionColumns, 0, false);
+                    }
+                    _syncReviewLeft();
+
                     function _updateIdOf(row) {
                         return (row && (row.updateId || (row.table === 'sys_update_xml' ? row.id : ''))) || '';
                     }
@@ -3056,6 +3079,7 @@
 
                     ctrl.toggleReviewSidebar = function () {
                         ctrl.review.collapsed = !ctrl.review.collapsed;
+                        _syncReviewLeft();
                     };
 
                     ctrl.reviewStatusLabel = function (status) {
@@ -3098,6 +3122,7 @@
                         const startWidth = ctrl.review.width;
                         _startDrag(event, function (e) {
                             ctrl.review.width = _clampSidebar(startWidth + e.clientX - startX);
+                            _syncReviewLeft();
                         });
                     };
 
@@ -3106,6 +3131,7 @@
                         if (!step) return;
                         event.preventDefault();
                         ctrl.review.width = _clampSidebar(ctrl.review.width + step);
+                        _syncReviewLeft();
                     };
 
                     ctrl.sidebarMaxWidth = function () {
