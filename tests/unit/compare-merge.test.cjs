@@ -222,7 +222,7 @@ test('finished drafts refresh right-hand comparisons across fields without repla
     Object.assign(ctx, {
         _fieldDefs: h.ctrl.scriptFields.concat([{ key: 'name', type: 'string', mergeable: true }, { key: 'mode', type: 'string', renderAs: 'choice', mergeable: true }]), _extraFieldDefs: [{ key: 'extra_script', label: 'Extra script', renderAs: 'code' }],
         _allVersionsData: [], _leftIsCurrentSaved: false, _leftVersionData: { fields: { script: 'previous script', css: 'previous css', extra_script: 'previous extra', name: 'Previous name', mode: 'cold' } },
-        _rightVersionData: null, _currentLeftId: 'left', _currentRightId: 'current', SITE_TITLE: 'ServiceNow', isEmbedded: false,
+        _rightVersionData: null, _currentLeftId: 'left', _currentRightId: 'current', SITE_TITLE: 'ServiceNow', isEmbedded: false, reviewSetTable: '',
         _buildFields: (version, record, defs) => Object.fromEntries(defs.map(f => [f.key, (version ? version.fields : record.values)[f.key] || ''])),
         _buildDisplayFields: fields => fields, _buildRefDisplay: () => ({}), _buildListDisplay: () => ({}),
         _formatDate: value => value, _formatDateFull: value => value, _getVersionsList: () => [], _getEligibleRightVersions: () => [],
@@ -450,7 +450,7 @@ test('field merge controls open layout and extra fields directly while preservin
 
 test('merge URLs preserve selected versions and the active field without including draft text', () => {
     const h = controller(), urls = [], parentUrls = [];
-    Object.assign(h.ctx, { diffPageSysId: '51ec3d258363b61070b8b5dfeeaad36b', isEmbedded: false });
+    Object.assign(h.ctx, { diffPageSysId: '51ec3d258363b61070b8b5dfeeaad36b', isEmbedded: false, reviewSetTable: '' });
     h.ctx.window.location = { origin: 'https://instance.test', protocol: 'https:' };
     h.ctx.window.history = { state: { existing: true }, replaceState: (state, _, url) => { assert.equal(state.existing, true); urls.push(url); } };
     h.ctx.window.parent = { history: { replaceState: (_, __, url) => parentUrls.push(url) } };
@@ -520,7 +520,7 @@ test('merge view exposes the middle editor above the full-screen diff and saves 
     const { chromium } = require('@playwright/test');
     const html = fs.readFileSync(root + 'other/sys-ui-page/widget_editor_compare.html', 'utf8');
     const css = html.match(/<style>([\s\S]*?)<\/style>/)[1];
-    const header = html.slice(html.indexOf('<div class="dc-header"'), html.indexOf('<div class="dc-body">'));
+    const header = html.slice(html.indexOf('<div class="dc-header"'), html.indexOf('<div class="dc-body"'));
     const start = html.indexOf('<td ng-if="f.isScript &amp;&amp; !f.isExtra" class="sft-label"');
     const field = html.slice(start, html.indexOf('</td>', start) + 5);
     const simpleCells = html.match(/<td ng-if="!f.isScript"[\s\S]*?<\/td>/g);
@@ -578,7 +578,7 @@ test('merge view exposes the middle editor above the full-screen diff and saves 
                     window.lastSave = { name, params }; window.completeSave = callback;
                 };
                 ctrl.merge = null; ctrl.mergeMode = false; ctrl.expandedIndex = ctrl.expandedExtraIndex = ctrl.expandedString = null;
-                ctrl.canWrite = true; ctrl.recordSysPolicy = ''; ctrl.wordWrap = true;
+                ctrl.canWrite = true; ctrl.recordSysPolicy = ''; ctrl.wordWrap = true; ctrl.viewMode = 'fields';
                 ctrl.scriptFields = [{ key: 'script', label: 'Script', language: 'javascript', isScript: true }, { key: 'css', label: 'CSS', language: 'css', isScript: true }];
                 ctrl.fields = ctrl.scriptFields.map((field, index) => ({ ...field, isScript: true, isExtra: false, changed: true, scriptIndex: index }));
                 ctrl.fields.push({ key: 'sys_name', label: 'System name', renderAs: 'text', mergeable: true }, { key: 'name', label: 'Name', renderAs: 'text', mergeable: true }, { key: 'number', label: 'Number', renderAs: 'text', mergeable: false }, { key: 'unchanged', label: 'Unchanged', renderAs: 'text', mergeable: true });

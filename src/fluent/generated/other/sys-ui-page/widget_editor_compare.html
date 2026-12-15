@@ -30,6 +30,9 @@
             da_token: _weDiffConfigParams.get('da_token') || '',
             da_iframe: _weDiffConfigParams.get('da_iframe') || '',
             da_source: _weDiffConfigParams.get('da_source') || '',
+            update: _weDiffConfigParams.get('update') || '',
+            view: _weDiffConfigParams.get('view') || '',
+            assistantPageSysId: '584ed242cd934914bffa4b0bb3fb2974',
             diffPageSysId: '51ec3d258363b61070b8b5dfeeaad36b',
             widgetEditorSysId: '8b2e70458373fe1070b8b5dfeeaad35e',
             siteTitle: '${gs.getProperty("glide.product.name", "ServiceNow")}'
@@ -37,6 +40,8 @@
     </script>
 
     <style>
+        html,
+        body { background-color: rgb(var(--now-color_background--primary, 255, 255, 255)); }
         #page_timing_div {
             display: none !important;
         }
@@ -633,15 +638,19 @@
             position: fixed;
             left: 0;
             right: 0;
-            bottom: 0;
-            height: 0.75rem;
+            bottom: var(--we-footer-h, 0px);
+            height: 2.5rem;
             pointer-events: none;
             z-index: 1100;
             opacity: 0;
-            transition: opacity 600ms cubic-bezier(0.22, 1, 0.36, 1);
-            background: linear-gradient(180deg,
-                    rgba(var(--now-color_alert--high-2, 194 86 0), 0),
-                    rgba(var(--now-color_alert--high-2, 194 86 0), 0.9));
+            transition: opacity 400ms cubic-bezier(0.22, 1, 0.36, 1);
+            background:
+                linear-gradient(0deg, rgba(var(--now-color_alert--high-2, 194, 86, 0), 0.85) 0, rgba(var(--now-color_alert--high-2, 194, 86, 0), 0.85) 2px, transparent 2px),
+                linear-gradient(0deg, rgba(var(--now-color_alert--high-2, 194, 86, 0), 0.16), rgba(var(--now-color_alert--high-2, 194, 86, 0), 0));
+        }
+
+        @media (prefers-reduced-motion: reduce) {
+            .dc-changed-below-indicator { transition: none; }
         }
 
         .dc-changed-below-indicator.is-visible {
@@ -1561,12 +1570,517 @@
         .dc-merge-preview { background: rgba(233, 163, 49, 0.3); box-shadow: inset 3px 0 #e9a331; }
         .dc-merge-diff-worker { position: absolute; left: -10000px; width: 1px; height: 1px; visibility: hidden; }
         .sft-row--edited td { background-color: rgba(var(--now-color_alert--info-1, 94, 171, 223), 0.16); }
+
+        /* Update set review */
+        #diff-content.we-review {
+            display: grid;
+            grid-template-columns: auto minmax(0, 1fr);
+            grid-template-rows: auto auto auto auto auto 1fr auto;
+            min-height: 100vh;
+        }
+        .we-review .dc-header { display: contents; }
+        .we-review .dc-header-row {
+            grid-column: 1 / -1;
+            grid-row: 1;
+            position: sticky;
+            top: 0;
+            z-index: 1003;
+            min-height: 3.75rem;
+            background: rgb(var(--now-unified-nav_header--background-color, var(--now-color_chrome--brand-5, var(--now-color--primary-0, 221, 237, 233))));
+        }
+        .we-review .we-review-title { grid-column: 2; grid-row: 2; }
+        .we-review .dc-version-row {
+            grid-column: 2;
+            grid-row: 3;
+            position: sticky;
+            top: 3.75rem;
+            z-index: 1002;
+        }
+        .we-review .dc-merge-toolbar { grid-column: 2; grid-row: 4; }
+        .we-review .dc-merge-surface { grid-column: 2; grid-row: 5; }
+        .we-review .dc-body { grid-column: 2; grid-row: 6; min-width: 0; }
+        .we-review .we-related-footer { grid-column: 2; grid-row: 7; }
+        .we-review .dc-no-versions-overlay { position: absolute; }
+        .we-review-title {
+            display: flex;
+            align-items: center;
+            gap: 0.5rem;
+            min-width: 0;
+            padding: 0.75rem 1.25rem 0.625rem;
+            background: rgb(var(--now-color_background--secondary, 246, 247, 249));
+        }
+        .we-review-title h1 {
+            margin: 0;
+            font-size: var(--now-font-size--lg, 18px);
+            font-weight: 600;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+        .we-review-side,
+        .we-review-rail {
+            grid-column: 1;
+            grid-row: 2 / 8;
+            position: sticky;
+            top: 3.75rem;
+            align-self: start;
+            height: calc(100vh - 3.75rem);
+            background: rgb(var(--now-color_background--secondary, 246, 247, 249));
+            border-right: 1px solid rgb(var(--now-color_border--secondary, 228, 230, 235));
+            z-index: 1001;
+        }
+        .we-review-side {
+            display: flex;
+            flex-direction: column;
+            min-width: 260px;
+            max-width: 50vw;
+        }
+        .we-review-rail {
+            width: calc(1.5rem + 33px);
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 0.5rem;
+            padding: 0.625rem 0;
+        }
+        .we-review-rail-position { font-size: 12px; color: rgb(var(--now-color_text--tertiary, 114, 114, 114)); }
+        .we-review-side-resize {
+            position: absolute;
+            top: 0;
+            bottom: 0;
+            right: -5px;
+            width: 9px;
+            cursor: col-resize;
+            z-index: 3;
+        }
+        .we-review-side-resize::after {
+            content: '';
+            position: absolute;
+            top: 50%;
+            left: 2px;
+            width: 4px;
+            height: 2.25rem;
+            margin-top: -1.125rem;
+            border-radius: 2px;
+            background: rgb(var(--now-color_border--tertiary-actionable, 177, 195, 201));
+            opacity: 0;
+        }
+        .we-review-side-resize:hover::after,
+        .we-review-side-resize:focus-visible::after { opacity: 1; }
+        .we-review-side-head {
+            display: flex;
+            flex-direction: column;
+            gap: 0.5rem;
+            padding: 0.625rem 0.75rem;
+            border-bottom: 1px solid rgb(var(--now-color_border--secondary, 228, 230, 235));
+        }
+        .we-review-nav,
+        .we-review-search,
+        .we-review-filter-row {
+            display: flex;
+            align-items: center;
+            gap: 0.375rem;
+        }
+        .we-review-position {
+            flex: 1;
+            min-width: 0;
+            font-size: 12px;
+            font-variant-numeric: tabular-nums;
+            text-align: right;
+            white-space: nowrap;
+        }
+        .we-review-search .has-feedback {
+            position: relative;
+            flex: 1;
+            min-width: 0;
+        }
+        .we-review-search .form-control { padding-right: 2rem; }
+        .we-review-search .form-control-feedback {
+            position: absolute;
+            top: 0;
+            right: 0;
+            width: 2rem;
+            height: 100%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            pointer-events: none;
+            color: rgb(var(--now-color_text--tertiary, 114, 114, 114));
+        }
+        .we-review-filter {
+            display: flex;
+            flex-direction: column;
+            gap: 0.375rem;
+            padding-top: 0.5rem;
+            border-top: 1px solid rgb(var(--now-color_border--secondary, 228, 230, 235));
+        }
+        .we-review-filter-row .form-control { min-width: 0; flex: 1; }
+        .we-review-filter-row .we-filter-operator { flex: 0 0 8rem; }
+        .we-date-picker { position: relative; display: inline-flex; flex-shrink: 0; }
+        .we-date-picker input[type=datetime-local] {
+            position: absolute;
+            left: 0;
+            bottom: 0;
+            width: 1px;
+            height: 1px;
+            opacity: 0;
+            pointer-events: none;
+        }
+        .we-review-filter-error { font-size: 12.5px; }
+        .we-review-breadcrumb {
+            display: flex;
+            align-items: baseline;
+            flex-wrap: wrap;
+            gap: 0.375rem;
+            font-size: 13px;
+        }
+        .we-review-breadcrumb-sep::before { content: '\203A'; }
+        .we-review-breadcrumb-condition { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+        .we-review-tree {
+            flex: 1;
+            min-height: 0;
+            overflow-y: auto;
+            padding: 0.375rem 0;
+        }
+        .we-review-empty { margin: 0.5rem 0.75rem; }
+        .we-tree-row {
+            display: flex;
+            align-items: center;
+            gap: 0.5rem;
+            min-height: 1.875rem;
+            padding-right: 0.5rem;
+            cursor: pointer;
+        }
+        .we-tree-row:hover { background: rgba(var(--now-color--primary-0, 189, 222, 231), 0.3); }
+        .we-tree-row.we-tree-selected {
+            background: rgba(var(--now-color--primary-0, 189, 222, 231), 0.6);
+            box-shadow: inset 3px 0 0 rgb(var(--now-color--primary-1, 0, 128, 163));
+        }
+        .we-tree-group .we-tree-label { font-weight: 600; }
+        .we-tree-context .we-tree-label { color: rgb(var(--now-color_text--tertiary, 114, 114, 114)); }
+        .we-tree-label {
+            flex: 1;
+            min-width: 0;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+        .we-tree-chevron {
+            flex: 0 0 1.25rem;
+            height: 1.25rem;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            padding: 0;
+            border: 0;
+            background: transparent;
+            color: rgb(var(--now-color_text--tertiary, 114, 114, 114));
+            font-size: 11px;
+        }
+        .we-tree-count { font-size: 12px; }
+        .we-tree-tick,
+        .we-tree-viewed {
+            flex: 0 0 1.5rem;
+            height: 1.5rem;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            color: rgb(var(--now-color_text--tertiary, 114, 114, 114));
+            font-size: 12px;
+        }
+        .we-tree-viewed {
+            padding: 0;
+            border: 0;
+            border-radius: var(--now-button--border-radius, 4px);
+            background: transparent;
+            opacity: 0;
+        }
+        .we-tree-viewed.is-viewed,
+        .we-tree-viewed:focus-visible { opacity: 1; }
+        .we-tree-row:hover .we-tree-viewed:not(.is-viewed) { opacity: 0.4; }
+        .we-review-arrows { display: inline-flex; gap: 0.125rem; }
+        .we-review-side .btn-icon,
+        .we-review-rail .btn-icon,
+        .we-review-side .btn-icon:hover,
+        .we-review-rail .btn-icon:hover,
+        .we-review-side .btn-icon:active,
+        .we-review-rail .btn-icon:active,
+        .we-tree-chevron,
+        .we-tree-chevron:hover,
+        .we-tree-chevron:active,
+        .we-tree-viewed,
+        .we-tree-viewed:hover,
+        .we-tree-viewed:active {
+            border-color: transparent;
+            box-shadow: none;
+        }
+        .we-review-side .btn-icon,
+        .we-review-rail .btn-icon { background: transparent; }
+        .we-review-side .btn-icon:not([disabled]):hover,
+        .we-review-rail .btn-icon:not([disabled]):hover,
+        .we-review-side .list_filter_toggle.active {
+            background: rgba(var(--now-color--primary-0, 189, 222, 231), 0.45);
+        }
+        .we-review-tree .we-tree-chevron,
+        .we-review-tree .we-tree-viewed,
+        .we-review-tree .we-tree-chevron:hover,
+        .we-review-tree .we-tree-viewed:hover,
+        .we-review-tree .we-tree-chevron:focus,
+        .we-review-tree .we-tree-viewed:focus {
+            border: 0;
+            box-shadow: none;
+            outline: none;
+        }
+        .we-review-tree button.we-tree-chevron {
+            width: 1.25rem;
+            min-width: 0;
+            padding: 0;
+        }
+        .we-review-tree .we-tree-chevron:focus-visible,
+        .we-review-tree .we-tree-viewed:focus-visible {
+            outline: 2px solid rgb(var(--now-color--primary-1, 0, 128, 163));
+            outline-offset: -2px;
+        }
+        .we-review-tree .we-tree-viewed,
+        .we-review-tree .we-tree-viewed:hover,
+        .we-review-tree .we-tree-viewed:active,
+        .we-review-tree .we-tree-chevron { background: transparent; }
+        .we-review-tree .we-tree-chevron:hover {
+            border-radius: var(--now-button--border-radius, 4px);
+            background: rgba(var(--now-color--primary-0, 189, 222, 231), 0.45);
+        }
+        .we-status-icon {
+            flex: 0 0 1rem;
+            width: 1rem;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 11px;
+        }
+        .we-status--added { color: rgb(var(--now-color_alert--positive-2, 51, 131, 11)); }
+        .we-status--deleted { color: rgb(var(--now-color_alert--critical-2, 228, 35, 56)); }
+        .we-status--changed { color: rgb(var(--now-color_alert--high-2, 253, 151, 0)); }
+        .we-status--changed .icon { font-size: 8px; }
+        .we-status--context { color: rgb(var(--now-color_text--tertiary, 114, 114, 114)); }
+        .we-review-legend {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 0.25rem 0.75rem;
+            min-height: calc(2.5rem + 1px);
+            padding: 0.25rem 0.75rem;
+            border-top: 1px solid rgb(var(--now-color_border--secondary, 228, 230, 235));
+            font-size: 12px;
+        }
+        .we-review-legend span { display: inline-flex; align-items: center; gap: 0.375rem; }
+        .we-view-switch { margin-right: 0.375rem; }
+        .we-menu-check {
+            display: inline-flex;
+            align-items: center;
+            width: 1.125rem;
+            margin-right: 0.5rem;
+            font-size: 0.875em;
+        }
+        .dc-header-btns .btn.we-split-toggle { padding: 0 0.5rem; }
+        .dc-header-btns .btn-group { display: inline-flex; }
+        .dc-header-btns .dropdown-menu { z-index: 1004; }
+        .we-review-loading {
+            position: fixed;
+            top: 3.75rem;
+            right: 0;
+            bottom: 0;
+            z-index: 1002;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background: rgba(var(--now-color_background--primary, 255, 255, 255), 0.72);
+            backdrop-filter: blur(2px);
+        }
+        .we-review-loading .dc-spinner {
+            width: 2rem;
+            height: 2rem;
+            border: 3px solid rgba(var(--now-color_text--tertiary, 114, 114, 114), 0.25);
+            border-top-color: rgba(var(--now-color_text--tertiary, 114, 114, 114), 0.8);
+            border-radius: 50%;
+            animation: dc-spin 0.75s linear infinite;
+        }
+        .we-review-title-type {
+            flex-shrink: 0;
+            color: rgb(var(--now-color_text--tertiary, 114, 114, 114));
+        }
+        .we-status-pill {
+            flex-shrink: 0;
+            margin-left: 0.25rem;
+            padding: 0.125rem 0.5rem;
+            border-radius: 999px;
+            font-size: 12px;
+            font-weight: 600;
+            line-height: 1.4;
+        }
+        .we-status-pill--added {
+            color: rgb(var(--now-color_alert--positive-3, 36, 94, 8));
+            background: rgba(var(--now-color_alert--positive-2, 51, 131, 11), 0.14);
+        }
+        .dc-simple-section { position: relative; }
+        .we-deleted-col {
+            position: absolute;
+            top: 0;
+            right: 0;
+            bottom: 0;
+            width: calc((100% - 12rem) / 2);
+            z-index: 2;
+            display: flex;
+            align-items: flex-start;
+            justify-content: center;
+            background: rgb(var(--now-color_background--primary, 255, 255, 255));
+            border-left: 1px solid rgb(var(--now-color_border--secondary, 228, 230, 235));
+            color: rgb(var(--now-color_alert--critical-2, 228, 35, 56));
+            font-size: 2rem;
+        }
+        .we-deleted-col .icon { position: sticky; top: 40vh; margin-top: 6rem; }
+        .we-tree-secondary {
+            margin-left: 0.375rem;
+            font-size: 12px;
+            color: rgb(var(--now-color_text--tertiary, 114, 114, 114));
+        }
+        .we-xml-panel { display: flex; flex-direction: column; gap: 0.5rem; }
+        .we-xml-toolbar { display: flex; align-items: center; justify-content: flex-end; gap: 0.5rem; }
+        .we-xml-note {
+            flex: 1 1 auto;
+            display: flex;
+            align-items: center;
+            gap: 0.5rem;
+            min-width: 0;
+            margin: 0;
+        }
+        .we-tree-chevron .icon::before { font-size: 12px; }
+        .we-review-search .list_filter_toggle { margin: 0; }
+        .we-review-nav .icon-double-chevron-left::before,
+        .we-review-rail .icon-double-chevron-right::before { font-size: 12px; }
+        .we-copy-xml { display: inline-grid; }
+        .we-copy-xml span { grid-area: 1 / 1; }
+        .we-copy-hidden { visibility: hidden; }
+        .we-tree-deleted { text-decoration: line-through; }
+        .we-tree-row .we-status-pill { margin-left: 0; padding: 0 0.375rem; font-size: 11px; }
+        .we-xml-editor-wrap {
+            position: relative;
+            height: calc(100vh - 16rem);
+            min-height: 24rem;
+            border: 1px solid rgb(var(--now-color_border--secondary, 228, 230, 235));
+        }
+        #we-xml-editor { position: absolute; top: 0; right: 0; bottom: 0; left: 0; }
+        .we-related-footer {
+            position: sticky;
+            bottom: 0;
+            z-index: 1000;
+            margin-top: auto;
+            background: rgb(var(--now-color_background--primary, 255, 255, 255));
+            border-top: 1px solid rgb(var(--now-color_border--secondary, 228, 230, 235));
+            box-shadow: 0 -4px 12px rgba(var(--now-color--neutral-18, 0, 0, 0), 0.06);
+        }
+        .we-related-resize {
+            position: absolute;
+            left: 0;
+            right: 0;
+            top: -4px;
+            height: 8px;
+            cursor: row-resize;
+        }
+        .we-related-resize::after {
+            content: '';
+            position: absolute;
+            left: 50%;
+            top: 2px;
+            width: 2.25rem;
+            height: 4px;
+            margin-left: -1.125rem;
+            border-radius: 2px;
+            background: rgb(var(--now-color_border--tertiary-actionable, 177, 195, 201));
+        }
+        .we-related-bar {
+            display: flex;
+            align-items: center;
+            gap: 0.625rem;
+            min-height: 2.5rem;
+            padding: 0 1.25rem 0 0.75rem;
+            background: rgb(var(--now-color_background--secondary, 246, 247, 249));
+            cursor: pointer;
+            user-select: none;
+        }
+        .we-related-chevron {
+            flex: 0 0 1.25rem;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            color: rgb(var(--now-color_text--tertiary, 114, 114, 114));
+        }
+        .we-related-chevron .icon { transform: rotate(-90deg); }
+        .we-related-chevron .icon.is-expanded { transform: rotate(90deg); }
+        .we-related-chevron .icon::before { font-size: 12px; }
+        .we-related-bar .we-related-toggle,
+        .we-related-bar .we-related-toggle:hover,
+        .we-related-bar .we-related-toggle:active,
+        .we-related-bar .we-related-toggle:focus {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.5rem;
+            padding: 0;
+            border: 0;
+            background: transparent;
+            box-shadow: none;
+            outline: none;
+            color: rgb(var(--now-color_text--primary, 29, 29, 29));
+            font-weight: 600;
+        }
+        .we-related-bar .we-related-toggle:focus-visible {
+            outline: 2px solid rgb(var(--now-color--primary-1, 0, 128, 163));
+            outline-offset: 2px;
+        }
+        .we-related-summary {
+            flex: 1;
+            min-width: 0;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+            font-size: 12.5px;
+        }
+        .we-related-panel {
+            overflow-y: auto;
+            border-top: 1px solid rgb(var(--now-color_border--secondary, 228, 230, 235));
+        }
+        .we-related-tree { padding: 0.25rem 1.25rem 0.5rem 0.75rem; }
+        .we-related-tree .we-tree-row { cursor: default; }
+        .we-related-tree .we-tree-group { cursor: pointer; }
+        .we-related-tree .we-tree-row:hover { background: transparent; }
+        .we-related-empty { padding-left: 3.5rem; font-size: 12.5px; }
+        .we-related-table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 13.5px; }
+        .we-related-table th {
+            position: sticky;
+            top: 0;
+            padding: 0.375rem 1.25rem;
+            text-align: left;
+            font-size: 12.5px;
+            font-weight: 600;
+            color: rgb(var(--now-color_text--tertiary, 114, 114, 114));
+            background: rgb(var(--now-color_background--primary, 255, 255, 255));
+        }
+        .we-related-table td {
+            padding: 0.375rem 1.25rem;
+            border-top: 1px solid rgb(var(--now-color_border--secondary, 228, 230, 235));
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+        .we-related-table td .we-status-icon { display: inline-flex; margin-right: 0.375rem; }
+        body.we-dragging { user-select: none; }
+        body.we-dragging * { cursor: inherit; }
     </style>
 
     <div class="dc-app" id="we-diff-app" ng-controller="WeDiffCtrl as ctrl" ng-class="{'dc-app--merging': !!ctrl.merge}" ng-cloak="ng-cloak">
 
         <div class="dc-changed-below-indicator"
-            ng-class="{'is-visible': ctrl.hasChangedBelowViewport, 'is-embedded': ctrl.isEmbedded}"></div>
+            ng-class="{'is-visible': ctrl.hasChangedBelowViewport, 'is-embedded': ctrl.isEmbedded}"
+            ng-style="ctrl.review.active ? {left: ctrl.review.collapsed ? 'calc(1.5rem + 33px)' : ctrl.review.width + 'px'} : {}"></div>
 
         <!-- Shared Monaco diff overlay for expanded long string fields -->
         <div class="sft-string-overlay" ng-show="ctrl.expandedString">
@@ -1579,16 +2093,16 @@
         </div>
 
         <!-- Loading overlay (initial page load only) -->
-        <div id="diff-loading" ng-show="ctrl.loading">
+        <div id="diff-loading" ng-show="ctrl.loading &amp;&amp; !ctrl.review.active">
             <div class="dc-spinner"></div>
         </div>
 
         <!-- Error -->
-        <div id="diff-error" ng-show="ctrl.errorMsg" class="alert alert-danger"><i
+        <div id="diff-error" ng-show="ctrl.errorMsg &amp;&amp; !ctrl.review.active" class="alert alert-danger"><i
                 class="icon-alert-triangle"></i>&nbsp;<span ng-bind="ctrl.errorMsg"></span></div>
 
         <!-- Content -->
-        <div id="diff-content" ng-show="!ctrl.errorMsg">
+        <div id="diff-content" ng-show="!ctrl.errorMsg || ctrl.review.active" ng-class="{'we-review': ctrl.review.active}">
 
             <div class="dc-header" ng-class="{'dc-header--merge': !!ctrl.merge}">
                 <div class="dc-header-row" ng-hide="ctrl.isEmbedded">
@@ -1609,45 +2123,108 @@
                             ng-bind="ctrl.expandedFieldLabel()"></span>
                     </div>
                     <div class="dc-header-btns"
-                        ng-hide="ctrl.recordNotFound || ctrl.noRecordSelected || ctrl.tableNoVersions">
-                        <button type="button" class="btn"
-                            ng-class="ctrl.showChangedFieldsFirst ? 'btn-primary' : 'btn-default'"
-                            ng-click="ctrl.toggleShowChangedFieldsFirst()"
-                            title="{{ctrl.showChangedFieldsFirst ? 'Show fields in default order' : 'Show changed fields first'}}"
-                            aria-label="Sort changed fields first" aria-pressed="{{ctrl.showChangedFieldsFirst}}">
-                            <span class="icon icon-new-above" aria-hidden="true"></span>
-                            <span>Sort</span>
-                        </button>
-                        <button type="button" class="btn btn-default" ng-click="ctrl.exportXml()"
+                        ng-hide="!ctrl.review.active &amp;&amp; (ctrl.recordNotFound || ctrl.noRecordSelected || ctrl.tableNoVersions)">
+                        <div class="btn-group" ng-class="{open: ctrl.openMenu === 'sort'}">
+                            <button type="button" class="btn btn-default dropdown-toggle"
+                                ng-click="ctrl.toggleMenu('sort', $event)" aria-haspopup="true"
+                                aria-expanded="{{ctrl.openMenu === 'sort'}}">
+                                <span class="icon icon-sort-ascending" aria-hidden="true"></span>
+                                <span>Sort</span>
+                                <span class="caret" aria-hidden="true"></span>
+                            </button>
+                            <ul class="dropdown-menu dropdown-menu-right" role="menu">
+                                <li ng-repeat="option in ctrl.sortOptions" role="presentation">
+                                    <a href="" role="menuitemradio" aria-checked="{{ctrl.sortMode === option.value}}"
+                                        ng-click="ctrl.setSortMode(option.value)"><span class="we-menu-check"><span
+                                                class="icon icon-check" aria-hidden="true"
+                                                ng-show="ctrl.sortMode === option.value"></span></span>{{option.label}}</a>
+                                </li>
+                            </ul>
+                        </div>
+                        <button type="button" class="btn btn-default" ng-if="!ctrl.review.active" ng-click="ctrl.exportXml()"
                             ng-disabled="!ctrl.canExportXml()" title="Export both versions as XML"
                             aria-label="Export both versions as XML">
                             <span class="icon icon-export" aria-hidden="true"></span>
                             <span>Export</span>
                         </button>
-                        <button class="btn btn-primary" ng-if="ctrl.isSpWidget" ng-hide="ctrl.noVersions"
+                        <div class="btn-group" ng-if="ctrl.review.active" ng-class="{open: ctrl.openMenu === 'export'}">
+                            <button type="button" class="btn btn-default dropdown-toggle"
+                                ng-click="ctrl.toggleMenu('export', $event)" aria-haspopup="true"
+                                aria-expanded="{{ctrl.openMenu === 'export'}}">
+                                <span class="icon icon-export" aria-hidden="true"></span>
+                                <span>Export</span>
+                                <span class="caret" aria-hidden="true"></span>
+                            </button>
+                            <ul class="dropdown-menu dropdown-menu-right" role="menu">
+                                <li class="dropdown-header" role="presentation">AI Assistant</li>
+                                <li role="presentation" ng-class="{disabled: !ctrl.canExportXml()}">
+                                    <a href="" role="menuitem" ng-click="ctrl.canExportXml() &amp;&amp; ctrl.exportRecord()">Export this record</a>
+                                </li>
+                                <li role="presentation" ng-class="{disabled: !ctrl.canExportReviewSet()}">
+                                    <a href="" role="menuitem" ng-click="ctrl.exportReviewSet()"
+                                        title="{{ctrl.canExportReviewSet() ? '' : 'AI Assistant exports local update sets only'}}">Export update set</a>
+                                </li>
+                            </ul>
+                        </div>
+                        <button class="btn btn-primary" ng-if="ctrl.isSpWidget &amp;&amp; !ctrl.review.active" ng-hide="ctrl.noVersions"
                             ng-click="ctrl.goToWidgetEditor()"
                             ng-bind="ctrl.isFromList ? 'Close' : (ctrl.hasWidgetEditorOpener ? 'Return to Widget Editor+' : 'Open Widget Editor+')"></button>
-                        <a class="btn btn-primary" ng-if="!ctrl.isSpWidget &amp;&amp; ctrl.tableLabel"
+                        <a class="btn btn-primary" ng-if="!ctrl.isSpWidget &amp;&amp; !ctrl.review.active &amp;&amp; ctrl.tableLabel"
                             ng-href="{{ctrl.platformUrl}}" target="_blank">Open {{ctrl.tableLabel}}<span
                                 class="icon-open-document-new-tab" style="display: inline-block; margin-left: 4px;"
                                 aria-hidden="true"></span></a>
+                        <a class="btn btn-primary" ng-if="ctrl.review.active &amp;&amp; !(ctrl.reviewRecordExists &amp;&amp; ctrl.tableLabel)"
+                            ng-href="{{ctrl.reviewSetUrl()}}" target="_blank">Open {{ctrl.review.setTableLabel}}<span
+                                class="icon-open-document-new-tab" style="display: inline-block; margin-left: 4px;"
+                                aria-hidden="true"></span></a>
+                        <div class="btn-group" ng-if="ctrl.review.active &amp;&amp; ctrl.reviewRecordExists &amp;&amp; ctrl.tableLabel"
+                            ng-class="{open: ctrl.openMenu === 'open'}">
+                            <a class="btn btn-primary" ng-href="{{ctrl.platformUrl}}" target="_blank">Open {{ctrl.tableLabel}}<span
+                                    class="icon-open-document-new-tab" style="display: inline-block; margin-left: 4px;"
+                                    aria-hidden="true"></span></a>
+                            <button type="button" class="btn btn-primary dropdown-toggle we-split-toggle"
+                                ng-click="ctrl.toggleMenu('open', $event)" aria-haspopup="true"
+                                aria-expanded="{{ctrl.openMenu === 'open'}}" aria-label="More open options">
+                                <span class="caret" aria-hidden="true"></span>
+                            </button>
+                            <ul class="dropdown-menu dropdown-menu-right" role="menu">
+                                <li role="presentation"><a role="menuitem" ng-href="{{ctrl.reviewSetUrl()}}" target="_blank"
+                                        ng-click="ctrl.openMenu = ''">Open {{ctrl.review.setTableLabel}}</a></li>
+                            </ul>
+                        </div>
                     </div>
+                </div>
+
+                <div class="we-review-title" ng-if="ctrl.review.active &amp;&amp; ctrl.review.selected">
+                    <h1 ng-bind="ctrl.review.selected.name"></h1>
+                    <span class="we-review-title-type" ng-bind="ctrl.review.selected.type"></span>
+                    <span class="we-status-pill we-status-pill--added" ng-if="ctrl.reviewCreated">New</span>
                 </div>
 
                 <!-- Version-select row — sticky so column headings stay visible while scrolling -->
                 <div class="dc-version-row" ng-class="{'dc-version-row--merge': !!ctrl.merge, 'dc-version-row--expanded': !ctrl.merge &amp;&amp; (ctrl.expandedIndex !== null || ctrl.expandedExtraIndex !== null || ctrl.expandedString)}"
                     ng-hide="ctrl.noVersions || ctrl.recordNotFound || ctrl.noRecordSelected || ctrl.tableNoVersions">
                     <div class="dc-version-spacer">
+                        <div class="btn-group btn-group-sm we-view-switch" role="group" aria-label="View"
+                            ng-if="!ctrl.isEmbedded &amp;&amp; !ctrl.merge &amp;&amp; ctrl.expandedIndex === null &amp;&amp; ctrl.expandedExtraIndex === null &amp;&amp; !ctrl.expandedString">
+                            <button type="button" class="btn btn-default" ng-class="{active: ctrl.viewMode === 'fields'}"
+                                aria-pressed="{{ctrl.viewMode === 'fields'}}" ng-click="ctrl.setViewMode('fields')"
+                                ng-disabled="!!ctrl.errorMsg || ctrl.reviewXmlOnly"
+                                title="{{ctrl.reviewXmlOnly ? 'This update can only be compared as XML' : ''}}">Fields</button>
+                            <button type="button" class="btn btn-default" ng-class="{active: ctrl.viewMode === 'xml'}"
+                                aria-pressed="{{ctrl.viewMode === 'xml'}}" ng-click="ctrl.setViewMode('xml')"
+                                ng-disabled="!!ctrl.errorMsg">XML</button>
+                        </div>
                         <button class="btn btn-default dc-collapse-btn"
                             ng-if="ctrl.expandedIndex !== null || ctrl.expandedString || ctrl.expandedExtraIndex !== null"
                             ng-click="ctrl.collapseAnyExpanded()" title="Collapse editor"
                             aria-label="Collapse editor"><span>Collapse</span></button>
-                        <button type="button" class="btn btn-default dc-merge-btn" ng-if="ctrl.canStartMerge() &amp;&amp; !ctrl.merge" ng-click="ctrl.startMerge()" title="Edit and merge field" aria-label="Edit and merge field"><span class="icon icon-indent" aria-hidden="true"></span></button>
+                        <button type="button" class="btn btn-default dc-merge-btn" ng-if="ctrl.canStartMerge() &amp;&amp; !ctrl.merge &amp;&amp; !ctrl.review.active &amp;&amp; ctrl.viewMode === 'fields'" ng-click="ctrl.startMerge()" title="Edit and merge field" aria-label="Edit and merge field"><span class="icon icon-indent" aria-hidden="true"></span></button>
                     </div>
                     <div class="dc-version-left-half">
                         <div class="dc-version-col dc-version-dd" ng-click="$event.stopPropagation()">
                             <button class="btn btn-default dc-version-dd-btn" ng-click="ctrl.toggleVersionCol('left')"
-                                ng-disabled="ctrl.loadingLeft || ctrl.creditComparison || ctrl.merge || ctrl.hasMergeChanges()" aria-label="Left version"
+                                ng-disabled="ctrl.loadingLeft || ctrl.creditComparison || ctrl.merge || ctrl.hasMergeChanges() || !!ctrl.errorMsg" aria-label="Left version"
                                 ng-class="{'dc-version-dd-btn--error': ctrl.isSameVersionSelected()}">
                                 <span class="dc-version-dd-btn-label" ng-bind="ctrl.leftLabel()"></span>
                                 <span class="dc-version-dd-btn-chevron"><span class="caret"
@@ -1689,7 +2266,7 @@
                         </div>
                         <div class="dc-version-revert">
                             <button class="btn btn-default dc-revert-btn"
-                                ng-if="ctrl.canWrite &amp;&amp; ctrl.leftVersionId &amp;&amp; ctrl.leftVersionId !== 'current_saved'"
+                                ng-if="ctrl.canWrite &amp;&amp; !ctrl.review.active &amp;&amp; ctrl.leftVersionId &amp;&amp; ctrl.leftVersionId !== 'current_saved'"
                                 ng-click="ctrl.revertToLeft()" ng-disabled="!!ctrl.recordSysPolicy || ctrl.hasMergeChanges()"
                                 title="{{ctrl.recordSysPolicy ? (ctrl.recordSysPolicyDisplay + ' protection policy prevents changes') : 'Revert'}}"><span class="icon icon-undo-action" aria-hidden="true"></span><span>Revert</span></button>
                         </div>
@@ -1697,13 +2274,13 @@
                     <div class="dc-merge-heading" ng-if="ctrl.merge" role="heading" aria-level="2"><span class="icon icon-indent" aria-hidden="true"></span><span>Merge+</span></div>
                     <div class="dc-version-col dc-version-dd" ng-click="$event.stopPropagation()">
                         <button class="btn btn-default dc-version-dd-btn" ng-click="ctrl.toggleVersionCol('right')"
-                            ng-disabled="ctrl.loadingRight || ctrl.creditComparison || ctrl.merge || ctrl.hasMergeChanges()" aria-label="Right version"
+                            ng-disabled="ctrl.loadingRight || ctrl.creditComparison || ctrl.merge || ctrl.hasMergeChanges() || !!ctrl.errorMsg" aria-label="Right version"
                             ng-class="{'dc-version-dd-btn--error': ctrl.isSameVersionSelected()}">
                             <span class="dc-version-dd-btn-label" ng-bind="ctrl.rightLabel()"></span>
                             <span class="dc-version-dd-btn-chevron"><span class="caret" ng-if="!ctrl.creditComparison"
                                     ng-class="{'we-caret--open': ctrl.openVersionCol === 'right'}"></span></span>
                         </button>
-                        <button type="button" class="btn dc-merge-mode-btn" ng-if="ctrl.canWrite &amp;&amp; !ctrl.recordSysPolicy &amp;&amp; ctrl.hasMergeableFields()"
+                        <button type="button" class="btn dc-merge-mode-btn" ng-if="ctrl.canWrite &amp;&amp; !ctrl.review.active &amp;&amp; ctrl.viewMode === 'fields' &amp;&amp; !ctrl.recordSysPolicy &amp;&amp; ctrl.hasMergeableFields()"
                             ng-class="ctrl.mergeMode ? 'btn-primary' : 'btn-default'" ng-click="ctrl.toggleMergeMode($event)"
                             ng-disabled="ctrl.mergeSaving || ctrl.loadingLeft || ctrl.loadingRight" aria-pressed="{{!!ctrl.mergeMode}}" aria-label="Merge+" title="Merge+"><span class="icon icon-indent" aria-hidden="true"></span><span class="dc-merge-mode-label">Merge+</span></button>
                         <div class="dc-version-dd-menu" ng-show="ctrl.openVersionCol === 'right'">
@@ -1750,10 +2327,148 @@
                 </div>
             </div>
 
+            <nav class="we-review-side" ng-if="ctrl.review.active &amp;&amp; !ctrl.review.collapsed"
+                aria-label="Records in this update set" ng-style="{width: ctrl.review.width + 'px'}">
+                <div class="we-review-side-resize" role="separator" aria-orientation="vertical"
+                    aria-label="Resize sidebar" aria-valuemin="260" aria-valuemax="{{ctrl.sidebarMaxWidth()}}"
+                    aria-valuenow="{{ctrl.review.width}}" tabindex="0" title="Drag to resize"
+                    ng-mousedown="ctrl.startSidebarResize($event)" ng-keydown="ctrl.onSidebarResizeKey($event)"></div>
+                <div class="we-review-side-head">
+                    <div class="we-review-nav">
+                        <button type="button" class="btn btn-default btn-icon" ng-click="ctrl.toggleReviewSidebar()"
+                            aria-label="Collapse sidebar" title="Collapse sidebar"><span class="icon icon-double-chevron-left"
+                                aria-hidden="true"></span></button>
+                        <span class="we-review-position text-muted" aria-live="polite"><span class="sr-only"
+                                ng-if="ctrl.reviewPosition()">Record </span><span
+                                ng-bind="ctrl.reviewPosition() ? ctrl.reviewPosition() + ' of ' + ctrl.review.order.length : ctrl.review.order.length + ' records'"></span></span>
+                        <div class="we-review-arrows">
+                            <button type="button" class="btn btn-default btn-icon" ng-click="ctrl.reviewStep(-1)"
+                                ng-disabled="!ctrl.canReviewStep(-1)" aria-label="Previous record"
+                                title="Previous record ({{ctrl.altKeyLabel}}+Up)"><span class="icon icon-arrow-up" aria-hidden="true"></span></button>
+                            <button type="button" class="btn btn-default btn-icon" ng-click="ctrl.reviewStep(1)"
+                                ng-disabled="!ctrl.canReviewStep(1)" aria-label="Next record"
+                                title="Next record ({{ctrl.altKeyLabel}}+Down)"><span class="icon icon-arrow-down" aria-hidden="true"></span></button>
+                        </div>
+                    </div>
+                    <div class="we-review-search">
+                        <div class="has-feedback">
+                            <label for="we-review-search" class="sr-only">Search records</label>
+                            <input id="we-review-search" type="search" class="form-control" placeholder="Search"
+                                ng-model="ctrl.review.search" ng-change="ctrl.onReviewSearch()" autocomplete="off" />
+                            <span class="form-control-feedback icon icon-search" aria-hidden="true"></span>
+                        </div>
+                        <button type="button" class="list_filter_toggle icon-filter btn btn-default btn-icon"
+                            ng-class="{active: ctrl.review.filterOpen}" ng-click="ctrl.toggleReviewFilter()"
+                            aria-label="Filter" title="Filter" aria-expanded="{{ctrl.review.filterOpen}}"
+                            aria-controls="we-review-filter"></button>
+                    </div>
+                    <form id="we-review-filter" class="we-review-filter" ng-show="ctrl.review.filterOpen"
+                        ng-submit="ctrl.runReviewFilter()" novalidate="novalidate">
+                        <div class="we-review-filter-row">
+                            <label for="we-filter-field" class="sr-only">Field</label>
+                            <select id="we-filter-field" class="form-control" ng-model="ctrl.review.filter.field"
+                                ng-change="ctrl.onReviewFilterFieldChange()"
+                                ng-options="field.value as field.label for field in ctrl.reviewFilterFields"></select>
+                            <label for="we-filter-operator" class="sr-only">Operator</label>
+                            <select id="we-filter-operator" class="form-control we-filter-operator"
+                                ng-model="ctrl.review.filter.operator"
+                                ng-options="op.value as op.label for op in ctrl.reviewOperators()"></select>
+                        </div>
+                        <div class="we-review-filter-row">
+                            <label for="we-filter-value" class="sr-only">Value</label>
+                            <select id="we-filter-value" class="form-control" ng-if="ctrl.reviewFilterType() === 'choice'"
+                                ng-model="ctrl.review.filter.value"
+                                ng-options="choice.value as choice.label for choice in ctrl.reviewFilterFields[0].choices"></select>
+                            <input id="we-filter-value" type="text" class="form-control"
+                                ng-if="ctrl.reviewFilterType() !== 'choice'"
+                                ng-disabled="ctrl.review.filter.operator === 'empty' || ctrl.review.filter.operator === 'not_empty'"
+                                ng-model="ctrl.review.filter.value"
+                                placeholder="{{ctrl.reviewFilterType() === 'date' ? 'YYYY-MM-DD HH:MM:SS' : ''}}" />
+                            <span class="we-date-picker" ng-if="ctrl.reviewFilterType() === 'date'">
+                                <button type="button" class="btn btn-default icon-calendar" aria-label="Choose date and time"
+                                    title="Choose date and time" ng-click="ctrl.openReviewDatePicker($event)"></button>
+                                <input type="datetime-local" step="1" tabindex="-1" aria-hidden="true"
+                                    ng-model="ctrl.review.datePicked" ng-model-options="{updateOn: 'change'}"
+                                    ng-change="ctrl.onReviewDatePicked($event.target.value)" />
+                            </span>
+                            <button type="submit" class="btn btn-default">Run</button>
+                        </div>
+                        <div class="text-danger we-review-filter-error" role="alert" ng-if="ctrl.review.filterError"
+                            ng-bind="ctrl.review.filterError"></div>
+                    </form>
+                    <div class="breadcrumb_container we-review-breadcrumb" ng-if="ctrl.review.applied">
+                        <a href="" ng-click="ctrl.clearReviewFilter()">All</a>
+                        <span class="we-review-breadcrumb-sep" aria-hidden="true"></span>
+                        <span class="we-review-breadcrumb-condition" ng-bind="ctrl.reviewBreadcrumb()"></span>
+                        <span class="text-muted we-review-breadcrumb-count"
+                            ng-bind="ctrl.reviewMatchCount() + ' of ' + ctrl.review.rowCount"></span>
+                    </div>
+                </div>
+                <div class="we-review-tree" role="tree" aria-label="Records">
+                    <div class="alert alert-danger we-review-empty" role="alert" ng-if="ctrl.review.error"
+                        ng-bind="ctrl.review.error"></div>
+                    <div class="we-review-empty text-muted"
+                        ng-if="!ctrl.review.loading &amp;&amp; !ctrl.review.error &amp;&amp; !ctrl.review.visible.length">
+                        {{ctrl.review.rowCount ? 'No records match.' : 'This update set has no customer updates.'}}</div>
+                    <div class="we-tree-row" ng-repeat="item in ctrl.review.visible" id="we-review-node-{{$index}}"
+                        role="treeitem" aria-level="{{item.level}}"
+                        aria-expanded="{{item.children.length ? item.expanded : undefined}}"
+                        aria-selected="{{item === ctrl.review.selected}}"
+                        ng-class="{'we-tree-group': item.group, 'we-tree-selected': item === ctrl.review.selected, 'we-tree-context': item.status === 'context'}"
+                        ng-style="{'padding-left': (item.level - 1) * 16 + 6 + 'px'}"
+                        ng-click="item.group ? ctrl.toggleReviewNode(item) : ctrl.selectReviewNode(item)">
+                        <button type="button" class="we-tree-chevron" ng-if="item.children.length"
+                            ng-click="ctrl.toggleReviewNode(item, $event)"
+                            aria-label="{{item.expanded ? 'Collapse' : 'Expand'}}"><span class="icon"
+                                ng-class="item.expanded ? 'icon-chevron-down' : 'icon-chevron-right'" aria-hidden="true"></span></button>
+                        <span class="we-tree-chevron" ng-if="!item.children.length" aria-hidden="true"></span>
+                        <span class="we-tree-label" ng-if="item.group" ng-bind="item.label"></span>
+                        <span class="we-tree-count text-muted" ng-if="item.group &amp;&amp; item.viewedCount !== item.matchCount"
+                            ng-bind="item.matchCount"></span>
+                        <span class="we-tree-tick" ng-if="item.group &amp;&amp; item.matchCount &amp;&amp; item.viewedCount === item.matchCount"
+                           ><span class="icon icon-check" aria-hidden="true"></span><span
+                                class="sr-only">All {{item.matchCount}} viewed</span></span>
+                        <span class="we-tree-label" ng-if="!item.group"><span
+                                ng-class="{'we-tree-deleted': item.status === 'deleted'}" ng-bind="item.name"></span><span
+                                class="sr-only" ng-if="item.status === 'deleted'"> (deleted)</span><span
+                                class="we-tree-secondary" ng-if="item.secondary" ng-bind="item.secondary"></span></span>
+                        <span class="we-status-pill we-status-pill--added" ng-if="!item.group &amp;&amp; item.status === 'added'">New</span>
+                        <span class="we-status-icon we-status--context" ng-if="!item.group &amp;&amp; item.status === 'context'"><span
+                                class="icon icon-info" aria-hidden="true"></span><span class="sr-only">For context only</span></span>
+                        <button type="button" class="we-tree-viewed" ng-if="!item.group &amp;&amp; item.row"
+                            ng-class="{'is-viewed': ctrl.isReviewViewed(item)}" ng-click="ctrl.toggleReviewViewed(item, $event)"
+                            aria-pressed="{{ctrl.isReviewViewed(item)}}" aria-label="Viewed: {{item.name}}"><span
+                                class="icon icon-check" aria-hidden="true"></span></button>
+                    </div>
+                    <div class="we-review-empty text-muted" ng-if="ctrl.review.loading" role="status">{{ctrl.review.rowCount ? 'Loading more records…' : 'Loading records…'}}</div>
+                </div>
+                <div class="we-review-legend text-muted" ng-if="ctrl.review.hasContext">
+                    <span><span class="we-status-icon we-status--context"><span class="icon icon-info" aria-hidden="true"></span></span>For context only - not included in update set</span>
+                </div>
+            </nav>
+            <nav class="we-review-rail" ng-if="ctrl.review.active &amp;&amp; ctrl.review.collapsed"
+                aria-label="Records in this update set">
+                <button type="button" class="btn btn-default btn-icon" ng-click="ctrl.toggleReviewSidebar()"
+                    aria-label="Expand sidebar" title="Expand sidebar"><span class="icon icon-double-chevron-right"
+                        aria-hidden="true"></span></button>
+                <button type="button" class="btn btn-default btn-icon" ng-click="ctrl.reviewStep(-1)"
+                    ng-disabled="!ctrl.canReviewStep(-1)" aria-label="Previous record" title="Previous record ({{ctrl.altKeyLabel}}+Up)"><span
+                        class="icon icon-arrow-up" aria-hidden="true"></span></button>
+                <span class="we-review-rail-position" ng-bind="ctrl.reviewPosition() + '/' + ctrl.review.order.length"></span>
+                <button type="button" class="btn btn-default btn-icon" ng-click="ctrl.reviewStep(1)"
+                    ng-disabled="!ctrl.canReviewStep(1)" aria-label="Next record" title="Next record ({{ctrl.altKeyLabel}}+Down)"><span
+                        class="icon icon-arrow-down" aria-hidden="true"></span></button>
+            </nav>
+
             <div id="dc-merge-surface" class="dc-merge-surface" ng-if="ctrl.merge">
                 <div id="dc-merge-editor"></div>
             </div>
             <div class="dc-body">
+                <div class="alert alert-danger" role="alert" ng-if="ctrl.review.active &amp;&amp; ctrl.errorMsg"><span
+                        class="icon icon-alert-triangle" aria-hidden="true"></span>&nbsp;<span ng-bind="ctrl.errorMsg"></span></div>
+                <div class="we-review-loading" ng-if="ctrl.review.active &amp;&amp; ctrl.loading" role="status"
+                    aria-label="Loading record"
+                    ng-style="{left: ctrl.review.collapsed ? 'calc(1.5rem + 33px)' : ctrl.review.width + 'px'}"><div class="dc-spinner"></div></div>
 
                 <!-- Table does not track versions overlay -->
                 <div class="dc-no-versions-overlay" ng-if="ctrl.tableNoVersions">
@@ -1786,10 +2501,12 @@
                 </div>
 
                 <div class="alert alert-info dc-no-differences" role="status"
-                    ng-if="!ctrl.loading &amp;&amp; !ctrl.loadingLeft &amp;&amp; !ctrl.loadingRight &amp;&amp; !ctrl.noVersions &amp;&amp; !ctrl.tableNoVersions &amp;&amp; !ctrl.noRecordSelected &amp;&amp; !ctrl.recordNotFound &amp;&amp; !ctrl.merge &amp;&amp; ctrl.fields.length &amp;&amp; !ctrl.hasDifferences()"><span class="icon icon-info" aria-hidden="true"></span><span>No differences found.</span></div>
+                    ng-if="ctrl.viewMode === 'fields' &amp;&amp; !ctrl.errorMsg &amp;&amp; !ctrl.loading &amp;&amp; !ctrl.loadingLeft &amp;&amp; !ctrl.loadingRight &amp;&amp; !ctrl.noVersions &amp;&amp; !ctrl.tableNoVersions &amp;&amp; !ctrl.noRecordSelected &amp;&amp; !ctrl.recordNotFound &amp;&amp; !ctrl.merge &amp;&amp; ctrl.fields.length &amp;&amp; !ctrl.hasDifferences()"><span class="icon icon-info" aria-hidden="true"></span><span>No differences found.</span></div>
 
                 <!-- Simple fields + version selects -->
-                <div class="dc-simple-section">
+                <div class="dc-simple-section" ng-show="ctrl.viewMode === 'fields' &amp;&amp; !(ctrl.review.active &amp;&amp; ctrl.errorMsg)">
+                    <div class="we-deleted-col" ng-if="ctrl.reviewDeleted" title="Deleted in this update set"><span
+                            class="icon icon-trash" aria-hidden="true"></span><span class="sr-only">Deleted in this update set</span></div>
                     <table class="sft-table">
                         <colgroup>
                             <col class="sft-col-label" />
@@ -2245,7 +2962,70 @@
                     </table>
                 </div>
 
+                <section class="we-xml-panel" ng-show="ctrl.viewMode === 'xml' &amp;&amp; !ctrl.errorMsg" aria-label="XML">
+                    <div class="we-xml-toolbar">
+                        <div class="alert alert-info we-xml-note" role="status" ng-if="ctrl.xml.identical"><span
+                                class="icon icon-info" aria-hidden="true"></span><span>No differences</span></div>
+                        <button type="button" class="btn btn-default btn-sm" ng-class="{active: ctrl.xml.wrap}"
+                            aria-pressed="{{ctrl.xml.wrap}}" ng-click="ctrl.toggleXmlWrap()">Wrap lines</button>
+                        <button type="button" class="btn btn-default btn-sm we-copy-xml" ng-click="ctrl.copyXml()"><span
+                                ng-class="{'we-copy-hidden': ctrl.xml.copied}">Copy XML</span><span
+                                ng-class="{'we-copy-hidden': !ctrl.xml.copied}" role="status">Copied</span></button>
+                    </div>
+                    <div class="alert alert-danger" role="alert" ng-if="ctrl.xml.error" ng-bind="ctrl.xml.error"></div>
+                    <div class="we-xml-editor-wrap">
+                        <div id="we-xml-editor"></div>
+                        <div class="da-editor-loading-overlay" ng-show="ctrl.xml.loading || ctrl.loading">
+                            <div class="dc-spinner-sm"></div>
+                        </div>
+                    </div>
+                </section>
+
             </div>
+
+            <footer class="we-related-footer" aria-label="Related records"
+                ng-if="!ctrl.isEmbedded &amp;&amp; ctrl.related.groups.length &amp;&amp; !ctrl.merge">
+                <div class="we-related-resize" role="separator" aria-orientation="horizontal"
+                    aria-label="Resize related records" aria-valuemin="40" aria-valuemax="{{ctrl.relatedMaxHeight()}}"
+                    aria-valuenow="{{ctrl.related.height}}" tabindex="0" title="Drag to resize"
+                    ng-if="ctrl.related.expanded" ng-mousedown="ctrl.startRelatedResize($event)"
+                    ng-keydown="ctrl.onRelatedResizeKey($event)"></div>
+                <div class="we-related-bar" ng-click="ctrl.toggleRelated()">
+                    <button type="button" class="we-related-toggle"
+                        aria-expanded="{{ctrl.related.expanded}}" aria-controls="we-related-panel"><span class="we-related-chevron" aria-hidden="true"><span class="icon icon-double-chevron-right"
+                            ng-class="{'is-expanded': ctrl.related.expanded}"></span></span>Related records <span class="text-muted"
+                            ng-bind="'(' + ctrl.related.total + ')'"></span></button>
+                    <span class="text-muted we-related-summary" ng-if="!ctrl.related.expanded"
+                        ng-bind="ctrl.relatedSummary()"></span>
+                </div>
+                <div id="we-related-panel" class="we-related-panel" ng-show="ctrl.related.expanded"
+                    ng-style="{'max-height': ctrl.related.height + 'px'}">
+                    <div class="we-review-tree we-related-tree" role="tree" aria-label="Related records">
+                        <div ng-repeat-start="group in ctrl.related.groups" class="we-tree-row we-tree-group" role="treeitem"
+                            aria-level="1" aria-expanded="{{!ctrl.related.collapsed[group.table]}}"
+                            ng-click="ctrl.toggleRelatedGroup(group)">
+                            <button type="button" class="we-tree-chevron" ng-click="ctrl.toggleRelatedGroup(group, $event)"
+                                aria-label="{{ctrl.related.collapsed[group.table] ? 'Expand' : 'Collapse'}} {{group.label}}"><span
+                                    class="icon" ng-class="ctrl.related.collapsed[group.table] ? 'icon-chevron-right' : 'icon-chevron-down'"
+                                    aria-hidden="true"></span></button>
+                            <span class="we-tree-label" ng-bind="group.label"></span>
+                            <span class="we-tree-count text-muted" ng-bind="group.rows.length + (group.truncated ? '+' : '')"></span>
+                        </div>
+                        <div ng-repeat-end="" ng-if="!ctrl.related.collapsed[group.table]" role="group">
+                            <div class="we-tree-row" role="treeitem" aria-level="2" ng-repeat="row in group.rows"
+                                ng-style="{'padding-left': '22px'}" title="{{row.name}}">
+                                <span class="we-tree-chevron" aria-hidden="true"></span>
+                                <span class="we-tree-label"><a ng-href="{{row.url}}" target="_blank"
+                                        ng-class="{'we-tree-deleted': row.status === 'deleted'}" ng-bind="row.name"></a><span
+                                        class="we-tree-secondary" ng-if="row.status" ng-bind="ctrl.relatedStatusLabel(row.status)"></span></span>
+                                <span class="we-status-pill we-status-pill--added" ng-if="row.status === 'added'">New</span>
+                            </div>
+                            <div class="we-tree-row text-muted we-related-empty" ng-if="!group.rows.length">0</div>
+                            <div class="we-tree-row text-muted we-related-empty" ng-if="group.truncated">Showing the first {{group.rows.length}} records.</div>
+                        </div>
+                    </div>
+                </div>
+            </footer>
         </div>
     </div>
 

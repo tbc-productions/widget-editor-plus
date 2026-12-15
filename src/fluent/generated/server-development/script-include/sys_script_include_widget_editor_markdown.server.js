@@ -4,6 +4,10 @@ WidgetEditorMarkdownAjax.prototype = Object.extendsObject(AbstractAjaxProcessor,
     GROUPS_PREFIX: 'monaco.plus.update_sets.markdown_groups.',
     DISPLAY_PROPERTY: 'monaco.plus.update_sets.markdown_display',
     PAGE_SIZE: 100,
+    // Used when a table has no configured display; the ACL is already the parent row.
+    DEFAULT_DISPLAY: {
+        sys_security_acl_role: { display_value: 'sys_user_role' },
+    },
     _suitePreferenceNames: function () {
         return [
             'monaco_plus.user_prefs',
@@ -631,8 +635,14 @@ WidgetEditorMarkdownAjax.prototype = Object.extendsObject(AbstractAjaxProcessor,
                 cursor = commentEnd + 3;
             }
         }
-        var recordElement = cursor === -1 ? null : payload.slice(cursor).match(/^<([a-z][a-z0-9_]*)\b/i);
+        var recordElement = cursor === -1 ? null : payload.slice(cursor).match(/^<([a-z][a-z0-9_]*)\b([^>]*)>/i);
         if (recordElement) table = recordElement[1];
+        // Choice lists wrap every choice of one field in an outer sys_choice element.
+        if (table === 'sys_choice' && recordElement) {
+            var choiceTable = recordElement[2].match(/\btable=["']([a-z][a-z0-9_]*)["']/i);
+            var choiceField = recordElement[2].match(/\bfield=["']([a-z][a-z0-9_]*)["']/i);
+            if (choiceTable && choiceField) return this._choiceTarget(update, payload, choiceTable[1], choiceField[1]);
+        }
         var id = '';
         if (this._table(table)) {
             try {
@@ -662,6 +672,40 @@ WidgetEditorMarkdownAjax.prototype = Object.extendsObject(AbstractAjaxProcessor,
             return { table: suffix[1], id: suffix[2], payload: payload };
         }
         return null;
+    },
+    _choiceTarget: function (update, payload, table, field) {
+        var set = new GlideRecordSecure('sys_choice_set');
+        set.addQuery('name', table);
+        set.addQuery('element', field);
+        set.setLimit(1);
+        set.query();
+        var id = set.next() ? String(set.getUniqueValue()) : '';
+        return {
+            choice: { field: field, table: table },
+            id: this._sysId(id) ? id : String(update.getValue('name') || 'sys_choice_' + table + '_' + field),
+            payload: payload,
+            table: 'sys_choice_set',
+        };
+    },
+    _fieldLabel: function (table, field) {
+        var names = this._hierarchyNames(table),
+            language = String(gs.getSession().getLanguage() || 'en');
+        for (var i = 0; i < names.length; i++) {
+            var doc = new GlideRecordSecure('sys_documentation');
+            doc.addQuery('name', names[i]);
+            doc.addQuery('element', field);
+            doc.addQuery('language', 'IN', language === 'en' ? 'en' : language + ',en');
+            doc.query();
+            var fallback = '';
+            while (doc.next()) {
+                var label = String(doc.getValue('label') || '');
+                if (!label) continue;
+                if (String(doc.getValue('language')) === language) return label;
+                fallback = fallback || label;
+            }
+            if (fallback) return fallback;
+        }
+        return field;
     },
     _displayField: function (table) {
         this._displayFields = this._displayFields || {};
@@ -755,9 +799,9 @@ WidgetEditorMarkdownAjax.prototype = Object.extendsObject(AbstractAjaxProcessor,
                 this._displayConfigCache = {};
             }
         }
-        return Object.prototype.hasOwnProperty.call(this._displayConfigCache, table)
-            ? this._displayConfigCache[table]
-            : null;
+        if (Object.prototype.hasOwnProperty.call(this._displayConfigCache, table))
+            return this._displayConfigCache[table];
+        return Object.prototype.hasOwnProperty.call(this.DEFAULT_DISPLAY, table) ? this.DEFAULT_DISPLAY[table] : null;
     },
     _saveDisplayConfigs: function (value) {
         try {
@@ -1032,6 +1076,7 @@ WidgetEditorMarkdownAjax.prototype = Object.extendsObject(AbstractAjaxProcessor,
         return this._tableLabels[table];
     },
     _record: function (table, id) {
+        if (!this._sysId(id)) return null;
         try {
             var gr = new GlideRecordSecure(table);
             return gr.isValid() && gr.get(id) ? gr : null;
@@ -1395,6 +1440,129 @@ WidgetEditorMarkdownAjax.prototype = Object.extendsObject(AbstractAjaxProcessor,
         gr.addQuery(field, setId);
         return this._markdownPage(gr, offset);
     },
+    RELATED_CONTEXT_LIMIT: 200,
+    /**
+     * Returns every record in the child tables configured for a record's Markdown+ group,
+     * marking those an update set adds, changes or removes.
+     * Accepts `table`, `record_id`, and optional `set_table` and `set_id`.
+     * @returns {{success: boolean, groups: Array}} Related record groups.
+     */
+    getRelatedContext: function () {
+        var table = String(this.getParameter('table') || '');
+        var id = String(this.getParameter('record_id') || '');
+        var setTable = String(this.getParameter('set_table') || '');
+        var setId = String(this.getParameter('set_id') || '');
+        if (!this._table(table) || !this._sysId(id)) return this._answer({ success: false, error: 'Invalid record.' });
+        var hasSet = (setTable === 'sys_update_set' || setTable === 'sys_remote_update_set') && this._sysId(setId);
+        var configs;
+        try {
+            configs = this._groupConfigs();
+        } catch (e) {
+            return this._answer({ success: false, error: 'The Markdown+ groups setting is not valid JSON.' });
+        }
+        var parent = '';
+        var hierarchy = this._hierarchyNames(table);
+        for (var h = 0; h < hierarchy.length && !parent; h++) {
+            if (Array.isArray(configs[hierarchy[h]]) && configs[hierarchy[h]].length) parent = hierarchy[h];
+        }
+        if (!parent) return this._answer({ success: true, groups: [] });
+        var self = this,
+            groups = [],
+            limit = this.RELATED_CONTEXT_LIMIT,
+            parentRecord = this._record(table, id);
+        configs[parent].forEach(function (child) {
+            if (!self._table(child)) return;
+            var reference;
+            try {
+                reference = self._referenceField(parent, child);
+            } catch (e) {
+                return;
+            }
+            var rows = [],
+                byId = {},
+                truncated = false;
+            var gr = new GlideRecordSecure(child);
+            if (!gr.isValid()) return;
+            if (typeof reference === 'string') gr.addQuery(reference, id);
+            else {
+                var ids = parentRecord
+                    ? reference.parentFields
+                          .map(function (field) {
+                              return String(parentRecord.getValue(field) || '');
+                          })
+                          .filter(function (value) {
+                              return self._sysId(value);
+                          })
+                    : [];
+                if (!ids.length) return;
+                gr.addQuery('sys_id', 'IN', ids.join(','));
+            }
+            gr.setLimit(limit + 1);
+            gr.query();
+            while (gr.next()) {
+                if (rows.length >= limit) {
+                    truncated = true;
+                    break;
+                }
+                var childId = String(gr.getUniqueValue());
+                var row = {
+                    id: childId,
+                    name: self._name(gr, child, childId, '', '', 0, []),
+                    url: self._url(child, childId),
+                    status: '',
+                };
+                rows.push(row);
+                byId[childId] = row;
+            }
+            if (hasSet) {
+                var updates = new GlideRecordSecure('sys_update_xml');
+                updates.addQuery(setTable === 'sys_update_set' ? 'update_set' : 'remote_update_set', setId);
+                updates.addQuery('name', 'STARTSWITH', child + '_');
+                updates.query();
+                while (updates.next()) {
+                    var name = String(updates.getValue('name') || ''),
+                        updateId = name.slice(child.length + 1),
+                        action = String(updates.getValue('action') || '');
+                    if (!self._sysId(updateId)) continue;
+                    if (byId[updateId]) {
+                        byId[updateId].status =
+                            action === 'DELETE'
+                                ? 'deleted'
+                                : self._isNewUpdate(action, name, setTable, setId)
+                                  ? 'added'
+                                  : 'changed';
+                        continue;
+                    }
+                    var payload = String(updates.getValue('payload') || '');
+                    if (typeof reference !== 'string' || self._payloadField(payload, reference).value !== id) continue;
+                    if (rows.length >= limit) {
+                        truncated = true;
+                        break;
+                    }
+                    rows.push({
+                        id: updateId,
+                        name: self._name(
+                            null,
+                            child,
+                            updateId,
+                            payload,
+                            String(updates.getValue('target_name') || ''),
+                            0,
+                            []
+                        ),
+                        url: self._url('sys_update_xml', String(updates.getUniqueValue())),
+                        status: action === 'DELETE' ? 'deleted' : 'added',
+                        missing: action !== 'DELETE',
+                    });
+                }
+            }
+            rows.sort(function (a, b) {
+                return String(a.name).localeCompare(String(b.name));
+            });
+            groups.push({ table: child, label: self._tableLabel(child), rows: rows, truncated: truncated });
+        });
+        return this._answer({ success: true, groups: groups });
+    },
     getListPage: function () {
         var query = this.getParameter('list_query');
         var offset = Number(this.getParameter('offset') || 0);
@@ -1487,7 +1655,24 @@ WidgetEditorMarkdownAjax.prototype = Object.extendsObject(AbstractAjaxProcessor,
             var action = String(gr.getValue('action') || '');
             var live = this._record(target.table, target.id);
             var grouping = this._ancestors(target.table, target.id, target.payload, rules, setTable, setId);
-            var primaryFields = [];
+            var primaryFields = [],
+                name,
+                secondary;
+            if (target.choice && !this._displayConfig(target.table)) {
+                name = this._fieldLabel(target.choice.table, target.choice.field);
+                secondary = [this._tableLabel(target.choice.table)];
+            } else {
+                name = this._name(
+                    live,
+                    target.table,
+                    target.id,
+                    target.payload,
+                    String(gr.getValue('target_name') || ''),
+                    0,
+                    primaryFields
+                );
+                secondary = this._secondaryValues(live, target.table, target.payload, primaryFields);
+            }
             rows.push({
                 table: target.table,
                 id: target.id,
@@ -1496,21 +1681,20 @@ WidgetEditorMarkdownAjax.prototype = Object.extendsObject(AbstractAjaxProcessor,
                 typeOrder: grouping.typeOrder,
                 inUpdateSet: true,
                 consolidation: this._consolidation(live, target.table, target.payload),
-                name: this._name(
-                    live,
-                    target.table,
-                    target.id,
-                    target.payload,
-                    String(gr.getValue('target_name') || ''),
-                    0,
-                    primaryFields
-                ),
-                secondary: this._secondaryValues(live, target.table, target.payload, primaryFields),
+                name: name,
+                secondary: secondary,
                 url: live ? this._url(target.table, target.id) : this._url('sys_update_xml', updateId),
                 ancestors: grouping.ancestors,
                 action: action,
                 isNew: this._isNewUpdate(action, String(gr.getValue('name') || ''), setTable, setId),
                 updateId: updateId,
+                updateName: String(gr.getValue('name') || ''),
+                targetName: String(gr.getValue('target_name') || ''),
+                updateType: String(gr.getValue('type') || ''),
+                updatedOn: String(gr.getValue('sys_updated_on') || ''),
+                updatedBy: String(gr.getValue('sys_updated_by') || ''),
+                createdOn: String(gr.getValue('sys_created_on') || ''),
+                createdBy: String(gr.getValue('sys_created_by') || ''),
             });
         }
         var hasMore = rows.length > this.PAGE_SIZE;

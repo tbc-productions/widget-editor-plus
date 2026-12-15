@@ -1210,14 +1210,14 @@ test('draft comparison maps related fields to platform fields in the same Compar
 
 test('Compare+ accepts a new related record snapshot with an empty, read-only saved side', () => {
     const compareSource = fs.readFileSync('src/fluent/generated/other/sys-ui-page/widget_editor_compare.client.js', 'utf8');
-    const start = compareSource.indexOf('            var _openerSnap = null;');
-    const end = start + compareSource.slice(start).search(/\s*_pending\+\+;\s*_ajax\('getVersionsForTable'/);
+    const start = compareSource.indexOf('var _openerSnap = null;');
+    const end = start + compareSource.slice(start).search(/\s*_pending\+\+;\s*_loadAjax\(\s*'getVersionsForTable'/);
     const localStorage = storage();
     localStorage.setItem('_weDiffSnap_test', JSON.stringify({ _unsaved: true, _newRecord: true, id: 'new-template', template: '<div>Draft</div>' }));
     const context = {
         daToken: 'test', recordId: '', tableParam: 'sp_ng_template', localStorage,
         ctrl: {}, _pending: 0, _recordData: null, _savedRecordData: null,
-        _ajax: () => { throw new Error('New snapshots must not fetch a nonexistent record'); }, _onLoaded() {},
+        _loadAjax: () => { throw new Error('New snapshots must not fetch a nonexistent record'); }, _onLoaded() {},
     };
     vm.runInNewContext(compareSource.slice(start, end), context);
     assert.equal(context.ctrl.currentIsUnsaved, true);

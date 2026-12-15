@@ -56,9 +56,9 @@ A Monaco-based editor for Service Portal widgets.
 
 ### 2. Compare+
 
-Compare record versions from the editor, Debug Context Menu or version lists.
+Compare record versions from the editor, Debug Context Menu or version lists, or review update sets record by record.
 
-- Side-by-side code and condition-builder diffs.
+- Side-by-side code and condition-builder diffs, or formatted update XML.
 - Locate changed blocks with coloured scrollbar markers, merge text and code in the middle pane, then review and save the edited fields together.
 - Preview affected code before applying a merge block and share links to specific Merge+ fields.
 - Readable reference and list values.

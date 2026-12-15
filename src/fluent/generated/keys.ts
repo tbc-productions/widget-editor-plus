@@ -396,6 +396,14 @@ declare global {
                         table: 'sys_security_acl'
                         id: '3bd862d0819e4f9281df97d5d8ac9741'
                     }
+                    'widget-editor-compare-remote-update-set': {
+                        table: 'sys_ui_action'
+                        id: 'd7f2239e75154e2ab9b21c7d1dffe929'
+                    }
+                    'widget-editor-compare-update-set': {
+                        table: 'sys_ui_action'
+                        id: '6744b946279b4eefaa739cc87353f6be'
+                    }
                     'widget-editor-credit-diff-work': {
                         table: 'sys_properties'
                         id: '9869f3198c44478bb6febcca66617c5c'
@@ -1385,6 +1393,19 @@ declare global {
                         }
                     },
                     {
+                        table: 'sys_ui_action_role'
+                        id: 'c6d04a2fa6c44bd68705b353d8da07a4'
+                        key: {
+                            sys_ui_action: '6744b946279b4eefaa739cc87353f6be'
+                            sys_user_role: {
+                                id: 'cd640d10d7101200a9addd173e24d4cd'
+                                key: {
+                                    name: 'sp_admin'
+                                }
+                            }
+                        }
+                    },
+                    {
                         table: 'sys_claim'
                         id: 'cd0d3ec783e7321070b8b5dfeeaad3da'
                         key: {
@@ -1434,6 +1455,19 @@ declare global {
                         deleted: true
                         key: {
                             sys_security_acl: '47f134b02be946949f3bd14433c39135'
+                            sys_user_role: {
+                                id: 'cd640d10d7101200a9addd173e24d4cd'
+                                key: {
+                                    name: 'sp_admin'
+                                }
+                            }
+                        }
+                    },
+                    {
+                        table: 'sys_ui_action_role'
+                        id: 'f5a2a60bbca6409da7397d0742ee39ef'
+                        key: {
+                            sys_ui_action: 'd7f2239e75154e2ab9b21c7d1dffe929'
                             sys_user_role: {
                                 id: 'cd640d10d7101200a9addd173e24d4cd'
                                 key: {
