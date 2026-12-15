@@ -101,6 +101,46 @@ test('dictionary updates resolve from the record element without a root table or
         'must not link the companion record when the dictionary ID is missing');
 });
 
+test('choice list updates resolve to the field choice set, not the first choice', () => {
+    const setId = 'c'.repeat(32), choiceId = 'd'.repeat(32);
+    const queries = [];
+    const { api, context } = server({
+        GlideRecordSecure: function (table) {
+            const fields = {};
+            this.isValid = () => table === 'incident';
+            this.addQuery = (field, value) => { fields[field] = value; };
+            this.setLimit = this.query = () => { };
+            this.get = () => false;
+            let docs = 0;
+            this.next = () => {
+                if (table === 'sys_documentation')
+                    return fields.name === 'incident' && fields.element === 'state' && docs++ === 0;
+                queries.push({ table, ...fields });
+                return table === 'sys_choice_set' && fields.name === 'incident' && fields.element === 'state';
+            };
+            this.getUniqueValue = () => setId;
+            this.getValue = field => ({ label: 'State', language: 'en' })[field];
+        },
+    });
+    context.gs.getSession = () => ({ getLanguage: () => 'en' });
+    const payload = '<?xml version="1.0"?><record_update table="incident">' +
+        '<sys_choice field="state" table="incident">' +
+        '<sys_choice action="INSERT_OR_UPDATE"><label>New</label><sys_id>' + choiceId + '</sys_id></sys_choice>' +
+        '</sys_choice></record_update>';
+    const update = name => ({ getValue: key => key === 'payload' ? payload.replace(/incident/g, name.table).replace(/"state"/, '"' + name.field + '"') : 'sys_choice_' + name.table + '_' + name.field });
+    const target = api._target(update({ table: 'incident', field: 'state' }));
+    assert.equal(target.table, 'sys_choice_set');
+    assert.equal(target.id, setId);
+    assert.deepEqual({ ...target.choice }, { field: 'state', table: 'incident' });
+    assert.deepEqual({ ...queries.at(-1) }, { table: 'sys_choice_set', name: 'incident', element: 'state' });
+    assert.equal(api._fieldLabel('incident', 'state'), 'State');
+    assert.equal(api._fieldLabel('incident', 'u_missing'), 'u_missing');
+    const missing = api._target(update({ table: 'u_example', field: 'u_status' }));
+    assert.equal(missing.table, 'sys_choice_set');
+    assert.equal(missing.id, 'sys_choice_u_example_u_status');
+    assert.equal(api._record('sys_choice_set', missing.id), null);
+});
+
 test('record element lookup handles long comment runs and an unfinished comment', () => {
     const { api } = server();
     const id = 'a'.repeat(32);

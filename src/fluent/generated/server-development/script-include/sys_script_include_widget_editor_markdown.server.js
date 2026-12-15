@@ -631,8 +631,14 @@ WidgetEditorMarkdownAjax.prototype = Object.extendsObject(AbstractAjaxProcessor,
                 cursor = commentEnd + 3;
             }
         }
-        var recordElement = cursor === -1 ? null : payload.slice(cursor).match(/^<([a-z][a-z0-9_]*)\b/i);
+        var recordElement = cursor === -1 ? null : payload.slice(cursor).match(/^<([a-z][a-z0-9_]*)\b([^>]*)>/i);
         if (recordElement) table = recordElement[1];
+        // Choice lists wrap every choice of one field in an outer sys_choice element.
+        if (table === 'sys_choice' && recordElement) {
+            var choiceTable = recordElement[2].match(/\btable=["']([a-z][a-z0-9_]*)["']/i);
+            var choiceField = recordElement[2].match(/\bfield=["']([a-z][a-z0-9_]*)["']/i);
+            if (choiceTable && choiceField) return this._choiceTarget(update, payload, choiceTable[1], choiceField[1]);
+        }
         var id = '';
         if (this._table(table)) {
             try {
@@ -662,6 +668,40 @@ WidgetEditorMarkdownAjax.prototype = Object.extendsObject(AbstractAjaxProcessor,
             return { table: suffix[1], id: suffix[2], payload: payload };
         }
         return null;
+    },
+    _choiceTarget: function (update, payload, table, field) {
+        var set = new GlideRecordSecure('sys_choice_set');
+        set.addQuery('name', table);
+        set.addQuery('element', field);
+        set.setLimit(1);
+        set.query();
+        var id = set.next() ? String(set.getUniqueValue()) : '';
+        return {
+            choice: { field: field, table: table },
+            id: this._sysId(id) ? id : String(update.getValue('name') || 'sys_choice_' + table + '_' + field),
+            payload: payload,
+            table: 'sys_choice_set',
+        };
+    },
+    _fieldLabel: function (table, field) {
+        var names = this._hierarchyNames(table),
+            language = String(gs.getSession().getLanguage() || 'en');
+        for (var i = 0; i < names.length; i++) {
+            var doc = new GlideRecordSecure('sys_documentation');
+            doc.addQuery('name', names[i]);
+            doc.addQuery('element', field);
+            doc.addQuery('language', 'IN', language === 'en' ? 'en' : language + ',en');
+            doc.query();
+            var fallback = '';
+            while (doc.next()) {
+                var label = String(doc.getValue('label') || '');
+                if (!label) continue;
+                if (String(doc.getValue('language')) === language) return label;
+                fallback = fallback || label;
+            }
+            if (fallback) return fallback;
+        }
+        return field;
     },
     _displayField: function (table) {
         this._displayFields = this._displayFields || {};
@@ -1032,6 +1072,7 @@ WidgetEditorMarkdownAjax.prototype = Object.extendsObject(AbstractAjaxProcessor,
         return this._tableLabels[table];
     },
     _record: function (table, id) {
+        if (!this._sysId(id)) return null;
         try {
             var gr = new GlideRecordSecure(table);
             return gr.isValid() && gr.get(id) ? gr : null;
@@ -1487,7 +1528,24 @@ WidgetEditorMarkdownAjax.prototype = Object.extendsObject(AbstractAjaxProcessor,
             var action = String(gr.getValue('action') || '');
             var live = this._record(target.table, target.id);
             var grouping = this._ancestors(target.table, target.id, target.payload, rules, setTable, setId);
-            var primaryFields = [];
+            var primaryFields = [],
+                name,
+                secondary;
+            if (target.choice && !this._displayConfig(target.table)) {
+                name = this._fieldLabel(target.choice.table, target.choice.field);
+                secondary = [this._tableLabel(target.choice.table)];
+            } else {
+                name = this._name(
+                    live,
+                    target.table,
+                    target.id,
+                    target.payload,
+                    String(gr.getValue('target_name') || ''),
+                    0,
+                    primaryFields
+                );
+                secondary = this._secondaryValues(live, target.table, target.payload, primaryFields);
+            }
             rows.push({
                 table: target.table,
                 id: target.id,
@@ -1496,16 +1554,8 @@ WidgetEditorMarkdownAjax.prototype = Object.extendsObject(AbstractAjaxProcessor,
                 typeOrder: grouping.typeOrder,
                 inUpdateSet: true,
                 consolidation: this._consolidation(live, target.table, target.payload),
-                name: this._name(
-                    live,
-                    target.table,
-                    target.id,
-                    target.payload,
-                    String(gr.getValue('target_name') || ''),
-                    0,
-                    primaryFields
-                ),
-                secondary: this._secondaryValues(live, target.table, target.payload, primaryFields),
+                name: name,
+                secondary: secondary,
                 url: live ? this._url(target.table, target.id) : this._url('sys_update_xml', updateId),
                 ancestors: grouping.ancestors,
                 action: action,
