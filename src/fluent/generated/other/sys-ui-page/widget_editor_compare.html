@@ -1574,7 +1574,7 @@
         /* Update set review */
         #diff-content.we-review {
             display: grid;
-            grid-template-columns: auto minmax(0, 1fr);
+            grid-template-columns: var(--we-review-left, 0px) minmax(0, 1fr);
             grid-template-rows: auto auto auto auto auto 1fr auto;
             min-height: 100vh;
         }
@@ -1601,6 +1601,8 @@
         .we-review .dc-body { grid-column: 2; grid-row: 6; min-width: 0; }
         .we-review .we-related-footer { grid-column: 2; grid-row: 7; }
         .we-review .dc-no-versions-overlay { position: absolute; }
+        .we-review .da-section.da-expanded .da-editor-wrap,
+        .we-review .sft-string-overlay { left: var(--we-review-left, 0); width: auto; }
         .we-review-title {
             display: flex;
             align-items: center;
@@ -1619,12 +1621,10 @@
         }
         .we-review-side,
         .we-review-rail {
-            grid-column: 1;
-            grid-row: 2 / 8;
-            position: sticky;
+            position: fixed;
             top: 3.75rem;
-            align-self: start;
-            height: calc(100vh - 3.75rem);
+            bottom: 0;
+            left: 0;
             background: rgb(var(--now-color_background--secondary, 246, 247, 249));
             border-right: 1px solid rgb(var(--now-color_border--secondary, 228, 230, 235));
             z-index: 1001;
@@ -1835,7 +1835,15 @@
             width: 1.25rem;
             min-width: 0;
             padding: 0;
+            color: rgb(var(--now-color_text--secondary, 81, 81, 81));
         }
+        .we-review-tree button.we-tree-viewed {
+            width: 1.5rem;
+            min-width: 0;
+            padding: 0;
+            color: rgb(var(--now-color_text--secondary, 81, 81, 81));
+        }
+        .we-review-tree .we-tree-viewed .icon::before { font-size: 12px; }
         .we-review-tree .we-tree-chevron:focus-visible,
         .we-review-tree .we-tree-viewed:focus-visible {
             outline: 2px solid rgb(var(--now-color--primary-1, 0, 128, 163));
@@ -1969,6 +1977,9 @@
             border: 1px solid rgb(var(--now-color_border--secondary, 228, 230, 235));
         }
         #we-xml-editor { position: absolute; top: 0; right: 0; bottom: 0; left: 0; }
+        .we-review--xml .dc-body { display: flex; flex-direction: column; }
+        .we-review--xml .we-xml-panel { flex: 1 1 auto; min-height: 0; }
+        .we-review--xml .we-xml-editor-wrap { flex: 1 1 auto; height: auto; }
         .we-related-footer {
             position: sticky;
             bottom: 0;
@@ -2102,7 +2113,7 @@
                 class="icon-alert-triangle"></i>&nbsp;<span ng-bind="ctrl.errorMsg"></span></div>
 
         <!-- Content -->
-        <div id="diff-content" ng-show="!ctrl.errorMsg || ctrl.review.active" ng-class="{'we-review': ctrl.review.active}">
+        <div id="diff-content" ng-show="!ctrl.errorMsg || ctrl.review.active" ng-class="{'we-review': ctrl.review.active, 'we-review--xml': ctrl.review.active &amp;&amp; ctrl.viewMode === 'xml'}">
 
             <div class="dc-header" ng-class="{'dc-header--merge': !!ctrl.merge}">
                 <div class="dc-header-row" ng-hide="ctrl.isEmbedded">
